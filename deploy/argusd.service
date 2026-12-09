@@ -1,0 +1,17 @@
+# argusd, the coordinator: a systemd user unit (~/.config/systemd/user/argusd.service).
+#   systemctl --user enable --now argusd      journalctl --user -u argusd -f
+# Settings: ~/.config/argus/config.json; database: ~/.config/argus/server.env
+[Unit]
+Description=argusd (Argus coordinator)
+After=network-online.target
+
+[Service]
+Type=simple
+ExecStart=%h/opt/argus/bin/argusd
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+UMask=0077
+
+[Install]
+WantedBy=default.target

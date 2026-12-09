@@ -1,0 +1,60 @@
+#!/bin/sh
+# argus-remote-run ID CORES K DIR NICE CMD... -- run a job that `argus run` sent
+# here over ssh. Its environment comes first on stdin, as `export` lines ended by
+# "#argus-env-end"; the rest of stdin stays open while the sender lives. The job
+# runs in DIR (a shared folder, at the same path as where it was sent from), at
+# nice NICE, on CORES processors of its own (slot K's, counted down from the
+# top), in a session of its own, whose id is in /tmp/argus-run/ID.pgid. When
+# stdin ends (the sender, or its ssh, has gone, or it cancelled the job), the
+# whole session is stopped: TERM, then KILL 10 s later.
+# A host that mounts the shared folders itself (sshfs) has a mount hook,
+# ~/.config/argus/mount-hook (a script, or a link to one), run first.
+hook=${ARGUS_MOUNT_HOOK:-$HOME/.config/argus/mount-hook}
+[ -x "$hook" ] && "$hook"
+if [ "$1" = --check ]; then exit 0; fi
+# (its own variables are ar_*, worked out before the job's environment is read,
+# which could otherwise change them)
+ar_id=$1 ar_cores=$2 ar_k=$3 ar_dir=$4 ar_nice=$5
+shift 5
+case "$ar_id" in *[!A-Za-z0-9_.-]*|'') echo "argus-remote-run: bad id" >&2; exit 2 ;; esac
+ar_r=${ARGUS_RUN_DIR:-/tmp/argus-run}
+mkdir -p "$ar_r"
+ar_total=$(nproc --all)
+ar_hi=$((ar_total - 1 - ar_k * ar_cores)); ar_lo=$((ar_hi - ar_cores + 1))
+[ "$ar_lo" -lt 0 ] && ar_lo=0
+ar_pin=
+if [ "$ar_cores" -gt 0 ] && [ "$ar_cores" -lt "$ar_total" ] && [ "$ar_hi" -ge 0 ]; then
+  ar_pin="taskset -c $ar_lo-$ar_hi"
+fi
+ar_pri=
+[ "$ar_nice" -gt 0 ] 2>/dev/null && ar_pri="nice -n $ar_nice"
+# the environment, up to the marker (read takes a byte at a time from a pipe,
+# so what follows stays for the watch below)
+: > "$ar_r/$ar_id.env"
+while IFS= read -r ar_line; do
+  [ "$ar_line" = "#argus-env-end" ] && break
+  printf '%s\n' "$ar_line" >> "$ar_r/$ar_id.env"
+done
+# shellcheck disable=SC1090
+. "$ar_r/$ar_id.env"
+rm -f "$ar_r/$ar_id.env"
+cd "$ar_dir" || { echo "argus-remote-run: no $ar_dir on $(hostname)" >&2; exit 127; }
+exec 3<&0
+rm -f "$ar_r/$ar_id.pgid"
+# setsid may fork (when this is a group leader): the job's session is the one
+# its first process names, in ID.pgid; setsid -w hands back its status
+# shellcheck disable=SC2016,SC2086
+setsid -w sh -c 'echo $$ > "$0"; shift; exec "$@"' "$ar_r/$ar_id.pgid" - $ar_pin $ar_pri "$@" </dev/null &
+ar_j=$!
+( cat <&3 >/dev/null
+  g=$(cat "$ar_r/$ar_id.pgid" 2>/dev/null) || exit 0
+  /usr/bin/kill -s CONT -- "-$g" 2>/dev/null
+  /usr/bin/kill -s TERM -- "-$g" 2>/dev/null
+  sleep 10
+  /usr/bin/kill -s KILL -- "-$g" 2>/dev/null ) >/dev/null 2>&1 &
+ar_w=$!
+exec 3<&-
+wait "$ar_j"; ar_rc=$?
+kill "$ar_w" 2>/dev/null
+rm -f "$ar_r/$ar_id.pgid"
+exit $ar_rc

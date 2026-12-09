@@ -1,0 +1,19 @@
+# The Argus agent: a systemd user unit (~/.config/systemd/user/argus-agent.service).
+#   systemctl --user enable --now argus-agent      journalctl --user -u argus-agent -f
+# Settings: ~/.config/argus/client.json (url, token, and "agent": {...}).
+# For it to run without a login: loginctl enable-linger $USER
+[Unit]
+Description=Argus agent (reports this host to argusd)
+After=network-online.target
+
+[Service]
+Type=simple
+ExecStart=%h/opt/argus/bin/argus agent
+Restart=always
+RestartSec=5
+# its jobs' kills reach their own sessions, not this unit's
+KillMode=process
+NoNewPrivileges=true
+
+[Install]
+WantedBy=default.target

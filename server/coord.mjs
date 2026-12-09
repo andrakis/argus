@@ -1,0 +1,448 @@
+// The coordinator's state and rules: jobs, hosts, resources, leases. No HTTP here
+// (app.mjs), no SQL here (store.mjs), and no placing (sched.mjs).
+import os from 'node:os';
+import { place } from './sched.mjs';
+import { expandHome, fillPattern, age } from '../lib/util.mjs';
+import { fileLocks, lockHolders } from '../lib/procs.mjs';
+
+const LIVE = new Set(['waiting', 'granted', 'running']);
+const FRESH_MS = 20000;
+
+export function normalizeConfig(c) {
+  const hosts = (c.hosts || []).map((h, i) => ({
+    slots: 2, cores: c.defaults?.cores ?? 3, nice: 10, overcommit: 1,
+    ...h,
+    main: h.main ?? (!h.ssh && i === 0),
+    shares: (h.shares || []).map(expandHome),
+    slotLocks: (h.slotLocks || []).map(expandHome),
+    runner: h.runner || '$HOME/opt/argus/bin/argus-remote-run',
+  }));
+  if (!hosts.some(h => h.main) && hosts.length) hosts[0].main = true;
+  return {
+    leaseSeconds: 30,
+    ...c,
+    hosts,
+    resources: (c.resources || []).map(r => ({ capacity: 1, quiet: [], onBusy: 'wait', ...r })),
+    folderLock: c.folderLock ? expandHome(c.folderLock) : null,
+    defaults: { cores: 3, limit: 14400, report: 7200, ...(c.defaults || {}) },
+  };
+}
+
+export class Coordinator {
+  constructor({ config, store, now = () => Date.now(), checkLocks = true, hostname = os.hostname() }) {
+    this.config = normalizeConfig(config);
+    this.hostname = hostname;     // the main host's: `argus run` starts jobs from there
+    this.store = store;
+    this.now = now;
+    this.checkLocks = checkLocks;
+    this.jobs = new Map();          // live jobs
+    this.recent = [];               // finished ones, newest first
+    this.events = [];
+    this.seq = 0;
+    this.hosts = new Map();         // name -> { state, report, reportAt, blocked: Map index -> until, kills: [] }
+    for (const h of this.config.hosts) this.hosts.set(h.name, { state: 'active', report: null, reportAt: 0, blocked: new Map(), kills: [] });
+    this.waiters = new Set();       // long polls: { id, version, resolve }
+    this.heldSlots = new Map();     // host -> [index] held outside Argus (old lock files)
+    this.busyFolders = [];
+    this.reasons = new Map();
+    this.quiet = new Set();
+    this.external = new Map();      // resource -> [{ pid, cmd, cwd }]
+    this.lastSample = 0;
+  }
+
+  async init() {
+    const s = await this.store.load();
+    this.seq = s.seq;
+    const t = this.now();
+    for (const j of s.jobs) {
+      j.version = 1; j.polls = 0; j.lastSeen = t;   // a restart gives every client a lease's time to come back
+      this.jobs.set(j.id, j);
+    }
+    this.recent = s.recent;
+    this.events = s.events;
+    for (const h of s.hosts) if (this.hosts.has(h.name)) this.hosts.get(h.name).state = h.state;
+    this.event({ kind: 'start', text: `argusd started: ${this.jobs.size} job(s) carried over` });
+  }
+
+  hostConfig(name) { return this.config.hosts.find(h => h.name === name); }
+
+  event(e) {
+    e = { at: this.now(), ...e };
+    this.events.push(e);
+    if (this.events.length > 300) this.events.splice(0, this.events.length - 300);
+    this.store.event(e);
+  }
+
+  touch(j) {
+    j.version = (j.version || 0) + 1;
+    this.store.saveJob(j);
+    for (const w of [...this.waiters]) if (w.id === j.id && j.version > w.version) w.resolve();
+  }
+
+  // ---- jobs -------------------------------------------------------------
+
+  createJob(spec, who = 'cli') {
+    const d = this.config.defaults;
+    const kind = spec.kind === 'hold' ? 'hold' : 'run';
+    if (!spec.dir && kind === 'run') throw new Error('a job needs a folder (dir)');
+    if (kind === 'run' && (!Array.isArray(spec.argv) || !spec.argv.length)) throw new Error('a job needs a command (argv)');
+    const needs = [...new Set(spec.needs || [])];
+    for (const n of needs) if (!this.config.resources.some(r => r.name === n)) throw new Error(`no such resource: ${n}`);
+    if (spec.onlyHost && !this.hostConfig(spec.onlyHost)) throw new Error(`no such host: ${spec.onlyHost}`);
+    // a job runs here or over ssh from here: its client must be on the main host
+    if (kind === 'run' && spec.client?.host && spec.client.host !== this.hostname) {
+      throw new Error(`a job is started on ${this.hostname}, where the coordinator runs (this is ${spec.client.host}): ssh there and run argus`);
+    }
+    const t = this.now();
+    const seq = ++this.seq;
+    const j = {
+      id: `j${seq}`, seq, kind,
+      project: spec.project || null, label: spec.label || null, dir: spec.dir || null,
+      argv: spec.argv || null, needs,
+      cores: kind === 'hold' ? 0 : spec.cores != null ? Number(spec.cores) : null,   // null: the host's
+      slot: kind === 'hold' ? false : spec.slot !== false,
+      remoteOk: !!spec.remoteOk, onlyHost: spec.onlyHost || null, movedTo: null,
+      folderLock: kind === 'hold' ? false : spec.folderLock !== false,
+      limit: spec.limit ?? d.limit, report: spec.report ?? d.report,
+      expiresAt: kind === 'hold' ? t + 1000 * Math.min(Number(spec.seconds || 1800), 4 * 3600) : null,
+      client: spec.client || {},
+      state: 'waiting', host: null, slotIndex: null, reason: null, rc: null, note: null,
+      createdAt: t, grantedAt: null, startedAt: null, endedAt: null,
+      cancel: false, stop: false, version: 0, polls: 0, lastSeen: t,
+    };
+    // a client whose job was let go while it could not reach us (a long outage)
+    // brings it back as it is: running there, on that slot
+    const r = spec.resume;
+    if (r && kind === 'run' && r.host && this.hostConfig(r.host)) {
+      Object.assign(j, { state: 'running', host: r.host, slotIndex: r.slotIndex ?? null, grantedAt: t, startedAt: r.startedAt || t,
+        pid: r.pid || null, sid: r.sid || null, pstart: r.pstart || null });
+      this.jobs.set(j.id, j);
+      this.touch(j);
+      this.event({ kind: 'resumed', jobId: j.id, host: r.host, text: `${j.id} came back running on ${r.host} (was ${r.oldId || '?'}): ${describe(j)}` });
+      return j;
+    }
+    this.jobs.set(j.id, j);
+    this.touch(j);
+    this.event({ kind: 'queued', jobId: j.id, text: `${j.id} queued by ${who}: ${describe(j)}` });
+    if (j.project && j.argv) this.store.typical(j.project, j.argv).then(s => { if (s) { j.typical = s; this.touch(j); } }).catch(() => {});
+    this.schedule();
+    return j;
+  }
+
+  get(id) { return this.jobs.get(id) || this.recent.find(j => j.id === id) || null; }
+
+  view(j) {
+    const h = j.host ? this.hostConfig(j.host) : null;
+    const waiting = [...this.jobs.values()].filter(x => x.state === 'waiting').sort((a, b) => a.seq - b.seq);
+    return {
+      id: j.id, kind: j.kind, state: j.state, version: j.version,
+      project: j.project, label: j.label, dir: j.dir, argv: j.argv, needs: j.needs,
+      cores: j.cores, slot: j.slot, remoteOk: j.remoteOk, onlyHost: j.onlyHost, movedTo: j.movedTo,
+      host: j.host, slotIndex: j.slotIndex, main: h ? !!h.main : null,
+      ssh: h && !h.main ? h.ssh : null, runner: h && !h.main ? h.runner : null, nice: h ? h.nice : null,
+      slotLock: h && j.slotIndex != null ? h.slotLocks[j.slotIndex] || null : null,
+      folderLockFile: j.folderLock && this.config.folderLock && j.dir ? fillPattern(this.config.folderLock, j.dir) : null,
+      cancel: j.cancel, cancelledBy: j.cancelledBy || null, stop: j.stop, reason: j.reason, rc: j.rc, note: j.note,
+      position: j.state === 'waiting' ? waiting.indexOf(j) + 1 : null, waitingCount: waiting.length,
+      createdAt: j.createdAt, grantedAt: j.grantedAt, startedAt: j.startedAt, endedAt: j.endedAt,
+      expiresAt: j.expiresAt, limit: j.limit, report: j.report, typical: j.typical || null,
+      client: j.client, pid: j.pid || null, sid: j.sid || null,
+    };
+  }
+
+  // a long poll: resolves when the job changes past `version`, or after `ms`
+  wait(id, version, ms = 20000, signal = null) {
+    const j = this.get(id);
+    if (!j) return Promise.resolve(null);
+    if (this.jobs.has(id)) { j.polls++; j.lastSeen = this.now(); }
+    const done = () => {
+      if (this.jobs.has(id)) { j.polls = Math.max(0, j.polls - 1); j.lastSeen = this.now(); }
+      return this.view(j);
+    };
+    if (j.version > version || !this.jobs.has(id)) return Promise.resolve(done());
+    return new Promise(resolve => {
+      const w = { id, version, resolve: () => {
+        if (w.over) return;
+        w.over = true;
+        clearTimeout(w.timer);
+        this.waiters.delete(w);
+        resolve(done());
+      } };
+      w.timer = setTimeout(w.resolve, ms);
+      this.waiters.add(w);
+      signal?.addEventListener('abort', w.resolve, { once: true });   // the client hung up
+    });
+  }
+
+  seen(id) { const j = this.jobs.get(id); if (j) j.lastSeen = this.now(); }
+
+  started(id, { pid, sid, pstart } = {}) {
+    const j = this.jobs.get(id);
+    if (!j || j.state !== 'granted') throw new Error(`${id} is not granted`);
+    Object.assign(j, { state: 'running', startedAt: this.now(), pid: pid || null, sid: sid || null, pstart: pstart || null, lastSeen: this.now() });
+    this.touch(j);
+  }
+
+  // the job could not take its slot (an old lock file was held): wait again, and
+  // leave that slot alone for a while
+  conflict(id, why) {
+    const j = this.jobs.get(id);
+    if (!j || j.state !== 'granted') return;
+    const h = this.hosts.get(j.host);
+    if (h && j.slotIndex != null) h.blocked.set(j.slotIndex, this.now() + 15000);
+    this.event({ kind: 'conflict', jobId: id, host: j.host, text: `${id} could not take ${j.host} slot ${j.slotIndex}: ${why}` });
+    Object.assign(j, { state: 'waiting', host: null, slotIndex: null, grantedAt: null });
+    this.touch(j);
+    this.schedule();
+  }
+
+  finish(j, state, { rc = null, note = null } = {}) {
+    if (!this.jobs.has(j.id)) return;
+    Object.assign(j, { state, rc, note: note || j.note, endedAt: this.now(), cancel: false });
+    this.jobs.delete(j.id);
+    this.recent.unshift(j);
+    if (this.recent.length > 200) this.recent.length = 200;
+    this.touch(j);
+    this.schedule();
+  }
+
+  done(id, { rc, note } = {}) {
+    const j = this.jobs.get(id);
+    if (!j) return;
+    const ran = j.startedAt ? ` after ${age((this.now() - j.startedAt) / 1000)}` : '';
+    const state = j.cancel ? 'cancelled' : 'done';
+    this.event({ kind: state, jobId: id, host: j.host, text: `${id} ${state === 'cancelled' ? 'cancelled' : 'ended'}${ran}${rc != null ? `, status ${rc}` : ''}${note ? `: ${note}` : ''}` });
+    this.finish(j, state, { rc, note });
+  }
+
+  cancel(id, by = 'someone') {
+    const j = this.jobs.get(id);
+    if (!j) throw new Error(`no live job ${id}`);
+    j.cancelledBy = by;
+    if (j.state === 'waiting' || j.kind === 'hold') {
+      this.event({ kind: 'cancelled', jobId: id, text: `${id} cancelled by ${by} while ${j.state}` });
+      j.cancel = true;
+      this.finish(j, 'cancelled', { note: `cancelled by ${by}` });
+      return;
+    }
+    j.cancel = true;
+    this.event({ kind: 'cancel', jobId: id, host: j.host, text: `${id} on ${j.host}: cancel asked by ${by}` });
+    this.touch(j);
+  }
+
+  release(id, by = 'someone') {
+    const j = this.jobs.get(id);
+    if (!j || j.kind !== 'hold') throw new Error(`no hold ${id}`);
+    this.event({ kind: 'released', jobId: id, text: `${id} (${j.needs.join(', ')}) released by ${by}` });
+    this.finish(j, 'done', { note: `released by ${by}` });
+  }
+
+  move(id, host, by = 'someone') {
+    const j = this.jobs.get(id);
+    if (!j || j.state !== 'waiting') throw new Error(`${id} is not waiting`);
+    const h = this.hostConfig(host);
+    if (!h) throw new Error(`no such host: ${host}`);
+    if (!h.main && !h.shares.some(s => j.dir === s || j.dir.startsWith(s + '/'))) throw new Error(`${host} does not share ${j.dir}`);
+    j.movedTo = host;
+    this.event({ kind: 'moved', jobId: id, host, text: `${id} moved to ${host} by ${by}` });
+    this.touch(j);
+    this.schedule();
+  }
+
+  setHostState(name, state, by = 'someone') {
+    if (!this.hosts.has(name)) throw new Error(`no such host: ${name}`);
+    if (!['active', 'drain', 'pause'].includes(state)) throw new Error(`no such state: ${state}`);
+    this.hosts.get(name).state = state;
+    this.store.setHostState(name, state, by);
+    this.event({ kind: 'host', host: name, text: `${name} ${{ active: 'resumed', drain: 'drained', pause: 'paused' }[state]} by ${by}` });
+    this.schedule();
+  }
+
+  // ---- agents -----------------------------------------------------------
+
+  report(name, rep) {
+    const h = this.hosts.get(name);
+    if (!h) throw new Error(`no such host: ${name}`);
+    h.report = rep;
+    h.reportAt = this.now();
+    for (const r of rep.runs || []) {
+      const j = this.jobs.get(r.id);
+      if (j && j.host === name && r.sid && j.sid !== r.sid) { j.sid = r.sid; }
+    }
+    const killed = new Set(rep.killed || []);
+    h.kills = h.kills.filter(k => !killed.has(k.jobId) && this.now() - k.at < 120000);
+    this.computeExternal();
+    this.schedule();
+    return { kill: h.kills };
+  }
+
+  computeExternal() {
+    this.external = new Map();
+    for (const r of this.config.resources) {
+      if (!r.port || !r.host) continue;
+      const h = this.hosts.get(r.host);
+      if (!h?.report || this.now() - h.reportAt > FRESH_MS) continue;
+      const conns = h.report.cdp?.[r.port] || [];
+      const holders = [...this.jobs.values()].filter(j => j.state !== 'waiting' && j.needs.includes(r.name));
+      if (holders.some(j => j.kind === 'hold')) continue;     // a hand-held lease: its holder's connections
+      const sids = new Set(holders.map(j => j.sid).filter(Boolean));
+      const outside = conns.filter(c => !sids.has(c.sid));
+      if (outside.length) this.external.set(r.name, outside);
+    }
+  }
+
+  // ---- the clock ----------------------------------------------------------
+
+  tick() {
+    const t = this.now();
+    const lease = this.config.leaseSeconds * 1000;
+    for (const j of [...this.jobs.values()]) {
+      if (j.kind === 'hold') {
+        if (j.state === 'running' && j.expiresAt && t > j.expiresAt) {
+          this.event({ kind: 'expired', jobId: j.id, text: `${j.id} (${j.needs.join(', ')}) ran out of time` });
+          this.finish(j, 'done', { note: 'ran out of time' });
+        }
+        // a hold still waiting needs its client: fall through to the lease check
+        if (j.state === 'running') continue;
+      }
+      if (j.polls > 0 || t - j.lastSeen <= lease) continue;
+      const where = j.host ? ` on ${j.host}` : '';
+      this.event({ kind: 'lost', jobId: j.id, host: j.host, text: `${j.id}${where}: its client stopped answering; its claims are let go` });
+      const hc = j.host ? this.hostConfig(j.host) : null;
+      if (j.state === 'running' && hc?.main && j.pid && j.pstart) this.hosts.get(j.host).kills.push({ jobId: j.id, pid: j.pid, pstart: j.pstart, at: t });
+      this.finish(j, 'lost', { note: 'client lost' });
+    }
+    for (const h of this.hosts.values()) for (const [k, until] of h.blocked) if (until < t) h.blocked.delete(k);
+    if (this.checkLocks) this.readLocks();
+    this.computeExternal();
+    if (t - this.lastSample >= 60000) { this.lastSample = t; this.sample(); }
+    this.schedule();
+  }
+
+  // old lock files (c4-lock's): slots and folders held outside Argus
+  readLocks() {
+    const locks = fileLocks();
+    this.heldSlots = new Map();
+    for (const h of this.config.hosts) {
+      const held = [];
+      h.slotLocks.forEach((f, i) => { if (lockHolders(f, locks).length) held.push(i); });
+      this.heldSlots.set(h.name, held);
+    }
+    this.busyFolders = [];
+    if (this.config.folderLock) {
+      for (const j of this.jobs.values()) {
+        if (j.state === 'waiting' && j.folderLock && j.dir && lockHolders(fillPattern(this.config.folderLock, j.dir), locks).length) this.busyFolders.push(j.dir);
+      }
+    }
+  }
+
+  sample() {
+    for (const hc of this.config.hosts) {
+      const h = this.hosts.get(hc.name);
+      if (!h.report || this.now() - h.reportAt > FRESH_MS) continue;
+      const r = h.report;
+      this.store.sample({ host: hc.name, at: this.now(), cpus: r.cpus, busy: r.busy, argus: this.argusCores(hc.name),
+        load1: r.load?.[0], memTotal: r.mem?.total, memAvail: r.mem?.available });
+    }
+  }
+
+  argusCores(host) {
+    let n = 0;
+    for (const j of this.jobs.values()) if (j.host === host && j.state !== 'waiting' && j.slot) n += j.cores;
+    return n;
+  }
+
+  placerInput() {
+    const t = this.now();
+    const hosts = this.config.hosts.map(hc => {
+      const h = this.hosts.get(hc.name);
+      const fresh = !!h.report && t - h.reportAt <= FRESH_MS;
+      return {
+        name: hc.name, main: hc.main, slots: hc.slots, cores: hc.cores, shares: hc.shares,
+        overcommit: hc.overcommit, state: h.state, fresh,
+        cpus: fresh ? h.report.cpus : null, busy: fresh ? h.report.busy : null,
+        mountsOk: fresh ? h.report.mountsOk !== false : null,
+        heldSlots: this.heldSlots.get(hc.name) || [], blockedSlots: [...h.blocked.keys()],
+      };
+    });
+    const resources = this.config.resources.map(r => ({ ...r, external: (this.external.get(r.name) || []).length }));
+    const jobs = [...this.jobs.values()].sort((a, b) => a.seq - b.seq);
+    return { hosts, resources, jobs, busyFolders: this.busyFolders };
+  }
+
+  schedule() {
+    if (this.scheduling) { this.again = true; return; }
+    this.scheduling = true;
+    try {
+      do {
+        this.again = false;
+        const out = place(this.placerInput());
+        this.quiet = out.quiet;
+        for (const g of out.grants) {
+          const j = this.jobs.get(g.id);
+          const t = this.now();
+          Object.assign(j, { host: g.host, slotIndex: g.slotIndex, grantedAt: t, reason: null });
+          if (j.cores == null) j.cores = j.slot ? this.hostConfig(g.host).cores : 0;
+          if (j.kind === 'hold') { j.state = 'running'; j.startedAt = t; } else j.state = 'granted';
+          this.event({ kind: 'granted', jobId: j.id, host: g.host,
+            text: `${j.id} ${j.kind === 'hold' ? `holds ${j.needs.join(', ')}` : `goes to ${g.host}${g.slotIndex != null ? ` slot ${g.slotIndex}` : ''}`} after ${age((t - j.createdAt) / 1000)}` });
+          this.touch(j);
+        }
+        for (const [id, why] of out.reasons) {
+          const j = this.jobs.get(id);
+          if (j && j.reason !== why) { j.reason = why; this.touch(j); }
+        }
+        for (const j of this.jobs.values()) {
+          if (j.state !== 'running' || j.kind === 'hold') continue;
+          const want = out.stop.has(j.id);
+          if (j.stop !== want) {
+            j.stop = want;
+            this.event({ kind: want ? 'stop' : 'continue', jobId: j.id, host: j.host, text: `${j.id} on ${j.host} ${want ? 'stopped' : 'continued'}` });
+            this.touch(j);
+          }
+        }
+      } while (this.again);
+    } finally { this.scheduling = false; }
+  }
+
+  // ---- what the page and `argus status` show ---------------------------------
+
+  snapshot() {
+    const t = this.now();
+    const live = [...this.jobs.values()].sort((a, b) => a.seq - b.seq);
+    const sidJob = new Map();
+    for (const j of live) if (j.sid) sidJob.set(`${j.host}:${j.sid}`, j.id);
+    return {
+      now: t,
+      db: { ok: !this.store.error, error: this.store.error, queued: this.store.queue.length },
+      hosts: this.config.hosts.map(hc => {
+        const h = this.hosts.get(hc.name);
+        const r = h.report;
+        const fresh = !!r && t - h.reportAt <= FRESH_MS;
+        return {
+          name: hc.name, main: hc.main, state: h.state, slots: hc.slots, cores: hc.cores,
+          fresh, reportAge: r ? Math.round((t - h.reportAt) / 1000) : null,
+          cpus: r?.cpus ?? null, busy: r?.busy ?? null, load: r?.load ?? null, mem: r?.mem ?? null,
+          disk: r?.disk ?? null, mountsOk: r?.mountsOk ?? null, uptime: r?.uptime ?? null,
+          argusCores: this.argusCores(hc.name), quiet: this.quiet.has(hc.name),
+          heldOutside: this.heldSlots.get(hc.name) || [],
+          top: (r?.top || []).map(p => ({ ...p, job: sidJob.get(`${hc.name}:${p.sid}`) || null })),
+        };
+      }),
+      resources: this.config.resources.map(r => ({
+        name: r.name, capacity: r.capacity, host: r.host || null, quiet: r.quiet, onBusy: r.onBusy,
+        holders: live.filter(j => j.state !== 'waiting' && j.needs.includes(r.name)).map(j => j.id),
+        outside: this.external.get(r.name) || [],
+      })),
+      jobs: live.map(j => this.view(j)),
+      recent: this.recent.slice(0, 50).map(j => this.view(j)),
+      events: this.events.slice(-60).reverse(),
+    };
+  }
+}
+
+export function describe(j) {
+  if (j.kind === 'hold') return `hold ${j.needs.join(', ')}${j.label ? ` (${j.label})` : ''}`;
+  const cmd = (j.argv || []).join(' ');
+  return `${j.project ? `[${j.project}] ` : ''}${cmd.length > 120 ? cmd.slice(0, 117) + '...' : cmd}${j.needs.length ? ` (needs ${j.needs.join(', ')})` : ''}`;
+}

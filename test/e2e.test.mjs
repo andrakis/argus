@@ -1,0 +1,233 @@
+// The coordinator (on PGlite) and the real command line, on this machine: a
+// "main" host, and a "vm" host reached through a fake ssh that runs the far
+// command here.
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { PGlite } from '@electric-sql/pglite';
+import { migrate, Store } from '../server/store.mjs';
+import { Coordinator } from '../server/coord.mjs';
+import { makeServer, Auth } from '../server/app.mjs';
+import { sha256, sleep } from '../lib/util.mjs';
+import { session } from '../lib/procs.mjs';
+
+const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
+const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'argus-test-'));
+const TOKEN = 'arg_test_token';
+let db, store, coord, server, url, ticker, reporter;
+
+function config() {
+  return {
+    leaseSeconds: 2,
+    hosts: [
+      { name: 'main', main: true, slots: 1, cores: 0, nice: 0, slotLocks: [path.join(TMP, 'slot0.lock')] },
+      { name: 'vm', ssh: 'fake-vm', slots: 1, cores: 0, nice: 0, shares: [path.join(TMP, 'shared')], runner: path.join(ROOT, 'bin', 'argus-remote-run') },
+    ],
+    resources: [{ name: 'chrome', capacity: 1, host: 'main' }],
+    folderLock: path.join(TMP, 'dir-{md5_12}.lock'),
+  };
+}
+
+before(async () => {
+  fs.mkdirSync(path.join(TMP, 'bin'));
+  fs.mkdirSync(path.join(TMP, 'shared'));
+  fs.mkdirSync(path.join(TMP, 'runs'));
+  // ssh [-T] [-o X]... TARGET CMD  ->  sh -c CMD, here
+  fs.writeFileSync(path.join(TMP, 'bin', 'ssh'), `#!/bin/sh
+while [ $# -gt 0 ]; do case "$1" in -T) shift ;; -o) shift 2 ;; *) break ;; esac; done
+shift
+export ARGUS_RUN_DIR=${path.join(TMP, 'runs')}
+exec sh -c "$1"
+`, { mode: 0o755 });
+  db = new PGlite();
+  await migrate(db);
+  await db.query('insert into tokens (name, hash) values ($1, $2)', ['test', sha256(TOKEN)]);
+  store = new Store(db);
+  coord = new Coordinator({ config: config(), store });
+  await coord.init();
+  server = makeServer({ coord, store, auth: new Auth(store) });
+  await new Promise(r => server.listen(0, '127.0.0.1', r));
+  url = `http://127.0.0.1:${server.address().port}`;
+  ticker = setInterval(() => coord.tick(), 200);
+  const rep = () => coord.report('vm', { cpus: 4, busy: 0, mountsOk: true });
+  rep();
+  reporter = setInterval(rep, 1000);
+});
+
+after(async () => {
+  clearInterval(ticker); clearInterval(reporter);
+  for (const w of [...coord.waiters]) w.resolve();
+  server.closeAllConnections?.();
+  await new Promise(r => server.close(r));
+  await db.close();
+  fs.rmSync(TMP, { recursive: true, force: true });
+});
+
+function dir(name) {
+  const d = path.join(TMP, 'shared', name);
+  fs.mkdirSync(d, { recursive: true });
+  return d;
+}
+
+// the command line, as a session would run it
+function cli(args, env = {}) {
+  return new Promise(resolve => {
+    const c = spawn(process.execPath, [path.join(ROOT, 'lib', 'cli.mjs'), ...args], {
+      env: { ...process.env, ARGUS_URL: url, ARGUS_TOKEN: TOKEN, ARGUS_CONFIG_DIR: TMP, PATH: `${path.join(TMP, 'bin')}:${process.env.PATH}`, ...env },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let out = '', err = '';
+    c.stdout.on('data', d => { out += d; });
+    c.stderr.on('data', d => { err += d; });
+    const t0 = Date.now();
+    c.on('exit', code => resolve({ code, out, err, ms: Date.now() - t0 }));
+    resolve.child = c;
+  });
+}
+
+async function until(f, ms = 8000, what = 'a condition') {
+  const end = Date.now() + ms;
+  for (;;) {
+    const v = f();
+    if (v) return v;
+    if (Date.now() > end) throw new Error(`timed out waiting for ${what}`);
+    await sleep(50);
+  }
+}
+
+const liveJob = pred => [...coord.jobs.values()].find(pred);
+const ended = id => coord.recent.find(j => j.id === id);
+
+test('runs a job, and passes on its output and exit status', async () => {
+  const r = await cli(['run', '--dir', dir('t1'), '--', 'sh', '-c', 'echo out; echo err >&2; exit 3']);
+  assert.equal(r.code, 3, r.err);
+  assert.equal(r.out, 'out\n');
+  assert.match(r.err, /slot 0 on main/);
+  assert.match(r.err, /err/);
+  const j = coord.recent[0];
+  assert.equal(j.state, 'done');
+  assert.equal(j.rc, 3);
+});
+
+test('one slot: the second job waits until the first has ended', async () => {
+  const a = dir('t2a'), b = dir('t2b');
+  const p1 = cli(['run', '--dir', a, '--', 'sh', '-c', 'date +%s%N > start; sleep 1.5; date +%s%N > end']);
+  await until(() => fs.existsSync(path.join(a, 'start')), 8000, 'the first job');
+  const p2 = cli(['run', '--dir', b, '--', 'sh', '-c', 'date +%s%N > start']);
+  const [r1, r2] = await Promise.all([p1, p2]);
+  assert.equal(r1.code, 0, r1.err); assert.equal(r2.code, 0, r2.err);
+  assert.ok(BigInt(fs.readFileSync(path.join(b, 'start'), 'utf8')) >= BigInt(fs.readFileSync(path.join(a, 'end'), 'utf8')));
+  const j2 = coord.recent.find(j => j.dir === b);
+  assert.ok(j2.grantedAt - j2.createdAt >= 500, 'it waited for its grant');
+});
+
+test('a job that may run elsewhere goes to the other host when the main one is full, with its environment', async () => {
+  const a = dir('t3a'), b = dir('t3b');
+  const p1 = cli(['run', '--dir', a, '--', 'sh', '-c', 'touch started; sleep 2']);
+  await until(() => fs.existsSync(path.join(a, 'started')), 8000, 'the first job');
+  const r = await cli(['run', '--remote-ok', '--dir', b, '--', 'sh', '-c', 'echo "$XTEST"; pwd'], { XTEST: "it's here" });
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.err, /slot 0 on vm/);
+  assert.equal(r.out, `it's here\n${b}\n`);
+  await p1;
+});
+
+test('cancel stops a running job and frees its slot', async () => {
+  const p = cli(['run', '--dir', dir('t4'), '--', 'sleep', '30']);
+  const j = await until(() => liveJob(x => x.state === 'running' && x.argv?.[0] === 'sleep'), 8000, 'the job to run');
+  const r0 = await fetch(`${url}/api/jobs/${j.id}/cancel`, { method: 'POST', headers: { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' }, body: '{}' });
+  assert.equal(r0.status, 200);
+  const r = await p;
+  assert.ok(r.ms < 8000);
+  assert.notEqual(r.code, 0);
+  assert.equal(ended(j.id).state, 'cancelled');
+});
+
+test('a resource has one holder at a time; a hold lasts until released', async () => {
+  const h = await cli(['hold', 'chrome', '--for', '1m']);
+  assert.equal(h.code, 0, h.err);
+  const id = h.out.trim();
+  assert.match(id, /^j\d+$/);
+  const p = cli(['run', '--no-slot', '--needs', 'chrome', '--dir', dir('t5'), '--', 'echo', 'got it']);
+  const w = await until(() => liveJob(x => x.state === 'waiting' && x.needs.includes('chrome')), 8000, 'the second claim');
+  await until(() => w.reason, 4000);
+  assert.match(w.reason, /waiting for chrome/);
+  const rel = await cli(['release', id]);
+  assert.equal(rel.code, 0, rel.err);
+  const r = await p;
+  assert.equal(r.code, 0, r.err);
+  assert.equal(r.out, 'got it\n');
+});
+
+test('a client that goes away loses its claims', async () => {
+  const res = await fetch(`${url}/api/jobs`, {
+    method: 'POST', headers: { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ argv: ['true'], dir: '/nowhere', onlyHost: 'vm', remoteOk: true }),
+  });
+  const j = await res.json();
+  assert.equal(j.state, 'waiting');
+  await until(() => ended(j.id), 6000, 'the lease to run out');
+  assert.equal(ended(j.id).state, 'lost');
+});
+
+test('pause stops a running job, and resume continues it', async () => {
+  const d = dir('t7');
+  const p = cli(['run', '--dir', d, '--', 'sh', '-c', 'for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do date +%s%N >> ticks; sleep 0.1; done']);
+  const j = await until(() => liveJob(x => x.state === 'running' && x.dir === d && x.sid), 8000, 'the job to run');
+  coord.setHostState('main', 'pause', 'test');
+  await until(() => session(j.sid).some(s => s.state === 'T'), 5000, 'the job to stop');
+  const n = fs.readFileSync(path.join(d, 'ticks'), 'utf8').split('\n').length;
+  await sleep(600);
+  assert.equal(fs.readFileSync(path.join(d, 'ticks'), 'utf8').split('\n').length, n, 'no ticks while stopped');
+  coord.setHostState('main', 'active', 'test');
+  const r = await p;
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.err, /stopped/);
+  assert.match(r.err, /continues/);
+});
+
+test('a slot whose old lock file is held is not used', async () => {
+  const holder = spawn('flock', [path.join(TMP, 'slot0.lock'), 'sleep', '2.5'], { stdio: 'ignore' });
+  await until(() => coord.heldSlots.get('main')?.includes(0), 3000, 'the old lock to be seen');
+  const r = await cli(['run', '--dir', dir('t8'), '--', 'true']);
+  assert.equal(r.code, 0, r.err);
+  assert.ok(r.ms >= 1500, `it waited (${r.ms} ms)`);
+  holder.kill();
+});
+
+test('a job must be started on the main host; a hold may come from anywhere', async () => {
+  const post = body => fetch(`${url}/api/jobs`, { method: 'POST', headers: { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  const r = await post({ argv: ['true'], dir: dir('t9'), client: { host: 'elsewhere' } });
+  assert.equal(r.status, 400);
+  assert.match((await r.json()).error, /ssh there/);
+  const h = await (await post({ kind: 'hold', needs: ['chrome'], seconds: 60, client: { host: 'elsewhere' } })).json();
+  assert.equal(h.state, 'running');
+  coord.release(h.id, 'test');
+});
+
+test('status reads well', async () => {
+  const r = await cli(['status']);
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.out, /hosts:\n {2}main/);
+  assert.match(r.out, /chrome +free/);
+});
+
+test('a restarted coordinator carries on with its live jobs', async () => {
+  coord.setHostState('main', 'drain', 'test');
+  const res = await fetch(`${url}/api/jobs`, {
+    method: 'POST', headers: { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ argv: ['true'], dir: dir('t10') }),
+  });
+  const j = await res.json();
+  await store.idle();
+  const again = new Coordinator({ config: config(), store, checkLocks: false });
+  await again.init();
+  assert.equal(again.jobs.get(j.id)?.state, 'waiting');
+  assert.equal(again.hosts.get('main').state, 'drain');
+  coord.cancel(j.id, 'test');
+  coord.setHostState('main', 'active', 'test');
+});

@@ -1,0 +1,13 @@
+#!/bin/sh
+# argus -- the command line (lib/cli.mjs), with node found even where a plain
+# ssh login has none on PATH: $ARGUS_NODE, then PATH, then nvm's newest.
+here=$(dirname "$(readlink -f "$0")")
+node=${ARGUS_NODE:-$(command -v node 2>/dev/null)}
+if [ -z "$node" ]; then
+  node=$(ls -d "$HOME"/.nvm/versions/node/v*/bin/node 2>/dev/null | sort -V | tail -1)
+fi
+if [ -z "$node" ]; then
+  echo "argus: no node here (set ARGUS_NODE)" >&2
+  exit 127
+fi
+exec "$node" "$here/../lib/cli.mjs" "$@"

@@ -1,0 +1,11 @@
+{
+  "_comment": "The CLI's and the agent's settings: ~/.config/argus/client.json (mode 600). Names here are made up.",
+  "url": "http://builder.example.lan:3040",
+  "token": "arg_... from `node server/admin.mjs token NAME` on the coordinator's machine",
+  "agent": {
+    "name": "vm",
+    "shares": ["~/src"],
+    "cdpPorts": [],
+    "interval": 5
+  }
+}

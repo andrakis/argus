@@ -1,0 +1,121 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { place } from '../server/sched.mjs';
+
+const host = (name, o = {}) => ({ name, main: false, slots: 2, cores: 3, cpus: 10, busy: 0, shares: ['/src'], state: 'active', fresh: true, mountsOk: true, ...o });
+const main = (o = {}) => host('main', { main: true, slots: 3, shares: [], ...o });
+let n = 0;
+const job = (o = {}) => ({ id: `j${++n}`, state: 'waiting', needs: [], cores: 3, slot: true, remoteOk: false, dir: '/src/a', folderLock: true, ...o });
+
+test('fills the main host first, then a host that shares the folder', () => {
+  const jobs = [job({ dir: '/src/1' }), job({ dir: '/src/2' }), job({ dir: '/src/3' }), job({ dir: '/src/4', remoteOk: true }), job({ dir: '/src/5' })];
+  const r = place({ hosts: [main(), host('vm')], resources: [], jobs });
+  assert.deepEqual(r.grants.map(g => [g.host, g.slotIndex]), [['main', 0], ['main', 1], ['main', 2], ['vm', 0]]);
+  assert.match(r.reasons.get(jobs[4].id), /main's 3 slots are taken/);
+});
+
+test('a job that may not leave waits; a younger one that may goes elsewhere', () => {
+  const running = [0, 1, 2].map(i => job({ state: 'running', host: 'main', slotIndex: i, dir: `/src/r${i}` }));
+  const a = job({ dir: '/src/x' });
+  const b = job({ dir: '/src/y', remoteOk: true });
+  const c = job({ dir: '/src/z' });
+  const r = place({ hosts: [main(), host('vm')], resources: [], jobs: [...running, a, b, c] });
+  assert.deepEqual(r.grants.map(g => [g.id, g.host]), [[b.id, 'vm']]);
+});
+
+test('no overtaking on the same host: an older job waiting for it reserves it', () => {
+  const run = job({ state: 'running', host: 'main', slotIndex: 0, dir: '/src/r' });
+  const old = job({ dir: '/src/o', cores: 9 });   // too big for what is left
+  const young = job({ dir: '/src/y', cores: 1 });
+  const r = place({ hosts: [main({ slots: 3, busy: 3 })], resources: [], jobs: [run, old, young] });
+  assert.equal(r.grants.length, 0);
+  assert.match(r.reasons.get(young.id), /an older job is waiting for main/);
+});
+
+test('one job per folder', () => {
+  const a = job({ dir: '/src/same' }), b = job({ dir: '/src/same' }), c = job({ dir: '/src/same', folderLock: false });
+  const r = place({ hosts: [main()], resources: [], jobs: [a, b, c] });
+  assert.deepEqual(r.grants.map(g => g.id), [a.id, c.id]);
+  assert.match(r.reasons.get(b.id), /folder/);
+});
+
+test('a folder held by an old lock waits', () => {
+  const a = job({ dir: '/src/held' });
+  const r = place({ hosts: [main()], resources: [], jobs: [a], busyFolders: ['/src/held'] });
+  assert.equal(r.grants.length, 0);
+});
+
+test('slots held by old lock files are skipped', () => {
+  const r = place({ hosts: [main({ heldSlots: [0, 2] })], resources: [], jobs: [job(), job({ dir: '/src/b' })] });
+  assert.deepEqual(r.grants.map(g => g.slotIndex), [1]);
+});
+
+test('a resource goes to one job at a time, on its host', () => {
+  const res = [{ name: 'chrome', capacity: 1, host: 'main', quiet: [] }];
+  const a = job({ needs: ['chrome'], slot: false, remoteOk: true, dir: '/src/a' });
+  const b = job({ needs: ['chrome'], slot: false, dir: '/src/b' });
+  const r = place({ hosts: [main(), host('vm')], resources: res, jobs: [a, b] });
+  assert.deepEqual(r.grants.map(g => [g.id, g.host]), [[a.id, 'main']]);
+  assert.match(r.reasons.get(b.id), /waiting for chrome/);
+});
+
+test('a resource in use outside Argus is granted to no one', () => {
+  const res = [{ name: 'chrome', capacity: 1, external: 1, quiet: [] }];
+  const r = place({ hosts: [main()], resources: res, jobs: [job({ needs: ['chrome'] })] });
+  assert.equal(r.grants.length, 0);
+  assert.match([...r.reasons.values()][0], /outside Argus/);
+});
+
+test('a quiet host: no new jobs while the resource is held, and the claim waits for it to empty', () => {
+  const res = [{ name: 'chrome', capacity: 1, host: 'main', quiet: ['laptop'], onBusy: 'wait' }];
+  const onLaptop = job({ state: 'running', host: 'laptop', slotIndex: 0, dir: '/src/l' });
+  const test1 = job({ needs: ['chrome'], slot: false, dir: '/src/t' });
+  const other = job({ remoteOk: true, dir: '/src/o' });
+  const hosts = [main({ slots: 0 }), host('laptop')];
+  let r = place({ hosts, resources: res, jobs: [onLaptop, test1, other] });
+  assert.equal(r.grants.length, 0, 'the test waits, and the laptop takes nothing new');
+  assert.match(r.reasons.get(test1.id), /laptop to finish/);
+  r = place({ hosts, resources: res, jobs: [test1, other] });
+  assert.deepEqual(r.grants.map(g => g.id), [test1.id], 'the laptop has emptied: the test goes, the laptop stays quiet');
+});
+
+test("onBusy 'pause' stops the quiet host's jobs instead", () => {
+  const res = [{ name: 'chrome', capacity: 1, host: 'main', quiet: ['laptop'], onBusy: 'pause' }];
+  const onLaptop = job({ state: 'running', host: 'laptop', slotIndex: 0, dir: '/src/l' });
+  const t = job({ state: 'running', host: 'main', needs: ['chrome'], slot: false, dir: '/src/t' });
+  const r = place({ hosts: [main(), host('laptop')], resources: res, jobs: [onLaptop, t] });
+  assert.ok(r.stop.has(onLaptop.id));
+});
+
+test('drained and paused hosts take nothing; paused ones stop their jobs', () => {
+  const run = job({ state: 'running', host: 'vm', slotIndex: 0, dir: '/src/r' });
+  const w = job({ remoteOk: true, dir: '/src/w' });
+  const r = place({ hosts: [main({ slots: 0 }), host('vm', { state: 'pause' })], resources: [], jobs: [run, w] });
+  assert.equal(r.grants.length, 0);
+  assert.ok(r.stop.has(run.id));
+  const r2 = place({ hosts: [main({ slots: 0 }), host('vm', { state: 'drain' })], resources: [], jobs: [run, w] });
+  assert.equal(r2.stop.size, 0);
+  assert.match(r2.reasons.get(w.id), /drained/);
+});
+
+test('a host busy outside Argus takes fewer jobs, but always one', () => {
+  const hosts = [main({ busy: 9, cpus: 10 })];
+  const r = place({ hosts, resources: [], jobs: [job({ dir: '/src/a' }), job({ dir: '/src/b' })] });
+  assert.equal(r.grants.length, 1, 'the first goes (nothing of ours runs there)');
+  const r2 = place({ hosts, resources: [], jobs: [job({ state: 'running', host: 'main', slotIndex: 0, dir: '/src/r' }), job({ dir: '/src/c' })] });
+  assert.equal(r2.grants.length, 0);
+  assert.match([...r2.reasons.values()][0], /busy/);
+});
+
+test('a moved job goes only to its host', () => {
+  const j = job({ dir: '/src/m', movedTo: 'vm' });
+  const r = place({ hosts: [main(), host('vm')], resources: [], jobs: [j] });
+  assert.deepEqual(r.grants.map(g => g.host), ['vm']);
+});
+
+test('a host that is not reporting, or lost its mounts, takes nothing', () => {
+  const j = job({ remoteOk: true, dir: '/src/a' });
+  const r = place({ hosts: [main({ slots: 0 }), host('vm', { fresh: false }), host('vm2', { mountsOk: false })], resources: [], jobs: [j] });
+  assert.equal(r.grants.length, 0);
+  assert.match(r.reasons.get(j.id), /not reporting.*lost its shared folders/);
+});

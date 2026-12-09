@@ -1,0 +1,159 @@
+// The placer: which waiting jobs may start now, and where. A pure function of
+// the hosts, the resources and the jobs, so it can be tested on its own.
+//
+// hosts:     config order; each { name, main, slots, cores, cpus, shares[],
+//            state: 'active'|'drain'|'pause', fresh, mountsOk, busy (processors
+//            busy, or null), heldSlots[] (slot indexes held outside Argus),
+//            blockedSlots[] (indexes not to hand out for a while), overcommit }
+// resources: { name, capacity, host (jobs needing it run there), quiet[] (hosts
+//            it keeps quiet), onBusy: 'wait'|'pause', external (users outside Argus) }
+// jobs:      the unfinished ones, oldest first: { id, state:
+//            'waiting'|'granted'|'running', host, slotIndex, needs[], cores,
+//            slot (takes a slot), remoteOk, onlyHost, movedTo, dir, folderLock }
+// busyFolders: folders whose lock is held outside Argus
+//
+// Returns { grants: [{ id, host, slotIndex }], reasons: Map id -> why it waits,
+//           stop: Set of running job ids that should be stopped (SIGSTOP),
+//           quiet: Set of host names kept quiet }
+
+export function under(dir, shares) {
+  return (shares || []).some(s => dir === s || dir.startsWith(s.endsWith('/') ? s : s + '/'));
+}
+
+export function place({ hosts, resources, jobs, busyFolders = [] }) {
+  const H = new Map();
+  for (const h of hosts) {
+    H.set(h.name, {
+      ...h,
+      used: new Set(h.heldSlots || []),
+      blocked: new Set(h.blockedSlots || []),
+      argusCores: 0,
+      running: 0,
+    });
+  }
+  const R = new Map();
+  for (const r of resources) R.set(r.name, { quiet: [], onBusy: 'wait', capacity: 1, ...r, used: 0 });
+  const folders = new Set(busyFolders);
+  const live = jobs.filter(j => j.state === 'granted' || j.state === 'running');
+
+  for (const j of live) {
+    const h = H.get(j.host);
+    if (h) {
+      if (j.slot && j.slotIndex != null) h.used.add(j.slotIndex);
+      if (j.slot) h.argusCores += j.cores ?? h.cores ?? 0;
+      if (j.slot) h.running++;
+    }
+    for (const n of j.needs || []) { const r = R.get(n); if (r) r.used++; }
+    if (j.folderLock) folders.add(j.dir);
+  }
+  const busy = r => r.used + (r.external ? r.capacity : 0) >= r.capacity;
+  const held = r => r.used > 0 || r.external > 0;
+
+  const quiet = new Set();
+  const stop = new Set();
+  for (const r of R.values()) {
+    if (!held(r)) continue;
+    for (const q of r.quiet) {
+      quiet.add(q);
+      if (r.onBusy === 'pause') for (const j of live) if (j.host === q && j.slot) stop.add(j.id);
+    }
+  }
+  for (const j of live) if (H.get(j.host)?.state === 'pause') stop.add(j.id);
+
+  const reserved = new Set();
+  const grants = [];
+  const reasons = new Map();
+
+  for (const j of jobs) {
+    if (j.state !== 'waiting') continue;
+    const needs = j.needs || [];
+    if (j.folderLock && folders.has(j.dir)) { reasons.set(j.id, 'another job is running in this folder'); continue; }
+    const unknown = needs.filter(n => !R.has(n));
+    if (unknown.length) { reasons.set(j.id, `no such resource: ${unknown.join(', ')}`); continue; }
+    const full = needs.filter(n => busy(R.get(n)));
+    if (full.length) {
+      reasons.set(j.id, full.map(n => R.get(n).external && !R.get(n).used
+        ? `${n} is in use outside Argus` : `waiting for ${n}`).join('; '));
+      continue;
+    }
+    // a resource that keeps hosts quiet, with onBusy 'wait': those hosts empty first
+    const emptying = [];
+    for (const n of needs) {
+      const r = R.get(n);
+      if (r.onBusy !== 'wait') continue;
+      for (const q of r.quiet) {
+        quiet.add(q);   // no new work there meanwhile
+        if ((H.get(q)?.running || 0) > 0) emptying.push(q);
+      }
+    }
+    if (emptying.length) {
+      reasons.set(j.id, `waiting for ${[...new Set(emptying)].join(', ')} to finish its jobs (kept quiet while ${needs.join(', ')} is in use)`);
+      continue;
+    }
+    let bound = null;
+    for (const n of needs) {
+      const r = R.get(n);
+      if (!r.host) continue;
+      if (bound && bound !== r.host) { bound = '!'; break; }
+      bound = r.host;
+    }
+    if (bound === '!') { reasons.set(j.id, 'its resources are on different hosts'); continue; }
+    const targets = [j.movedTo, j.onlyHost, bound].filter(Boolean);
+    if (new Set(targets).size > 1) { reasons.set(j.id, `it may only run on ${[...new Set(targets)].join(' and ')}`); continue; }
+    const target = targets[0];
+
+    const why = [];
+    const blockedOn = [];
+    let grant = null;
+    for (const h0 of hosts) {
+      const h = H.get(h0.name);
+      if (target && h.name !== target) continue;
+      if (!h.main) {
+        if (!j.remoteOk && j.movedTo !== h.name) continue;
+        if (!under(j.dir, h.shares)) { if (target) why.push(`${h.name} does not share ${j.dir}`); continue; }
+        if (!h.fresh) { why.push(`${h.name} is not reporting`); continue; }
+        if (h.mountsOk === false) { why.push(`${h.name} has lost its shared folders`); continue; }
+      }
+      if (h.state === 'pause') { why.push(`${h.name} is paused`); continue; }
+      if (h.state === 'drain') { why.push(`${h.name} is drained`); continue; }
+      if (quiet.has(h.name) && j.slot) { why.push(`${h.name} is kept quiet`); continue; }
+      if (!j.slot) { grant = { id: j.id, host: h.name, slotIndex: null }; break; }
+      if (reserved.has(h.name)) { why.push(`an older job is waiting for ${h.name}`); continue; }
+      let k = -1;
+      for (let i = 0; i < h.slots; i++) if (!h.used.has(i) && !h.blocked.has(i)) { k = i; break; }
+      if (k < 0) { why.push(`${h.name}'s ${h.slots} slots are taken`); blockedOn.push(h.name); continue; }
+      if (!cpuOk(h, j)) {
+        why.push(`${h.name} is busy (${h.busy.toFixed(1)} of ${h.cpus} processors in use)`);
+        blockedOn.push(h.name);
+        continue;
+      }
+      grant = { id: j.id, host: h.name, slotIndex: k };
+      break;
+    }
+    if (!grant) {
+      for (const b of blockedOn) reserved.add(b);
+      reasons.set(j.id, why.join('; ') || 'no host can run it');
+      continue;
+    }
+    grants.push(grant);
+    const h = H.get(grant.host);
+    if (grant.slotIndex != null) { h.used.add(grant.slotIndex); h.argusCores += j.cores ?? h.cores ?? 0; h.running++; }
+    for (const n of needs) {
+      const r = R.get(n);
+      r.used++;
+      for (const q of r.quiet) quiet.add(q);
+    }
+    if (j.folderLock) folders.add(j.dir);
+  }
+  return { grants, reasons, stop, quiet };
+}
+
+// Room on a host's processors: its Argus jobs' cores, plus what is busy outside
+// Argus, plus this job's, must fit (with `overcommit` to spare, default 1). A
+// host running no Argus job always takes one, so nothing waits for ever.
+export function cpuOk(h, j) {
+  if (h.busy == null || !h.cpus) return true;
+  if (h.running === 0) return true;
+  const outside = Math.max(0, h.busy - h.argusCores);
+  return outside + h.argusCores + (j.cores ?? h.cores ?? 0) <= h.cpus + (h.overcommit ?? 1);
+}

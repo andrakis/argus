@@ -1,0 +1,19 @@
+{
+  "name": "argus",
+  "version": "0.1.0",
+  "description": "Run heavy jobs on a few home machines where and when there is room for them",
+  "type": "module",
+  "private": true,
+  "bin": { "argus": "bin/argus" },
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "start": "node server/main.mjs",
+    "test": "node --test --test-concurrency=1 test/*.test.mjs"
+  },
+  "dependencies": {
+    "pg": "^8.13.0"
+  },
+  "devDependencies": {
+    "@electric-sql/pglite": "^0.3.0"
+  }
+}

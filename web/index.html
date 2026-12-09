@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Argus</title>
+<link rel="stylesheet" href="style.css">
+<link rel="icon" href="eye.svg">
+</head>
+<body>
+<header>
+  <h1><img src="eye.svg" alt=""> Argus</h1>
+  <span id="summary"></span>
+  <span id="clock"></span>
+  <form method="post" action="/logout" id="logout"><button>Log out</button></form>
+</header>
+<main>
+  <div id="login" hidden>
+    <h2>Log in</h2>
+    <p>Run <code>argus login-link</code> on a machine with the Argus command line, and open the link it prints.</p>
+  </div>
+  <div id="dberr" class="banner" hidden></div>
+  <section id="hosts-section">
+    <h2>Machines</h2>
+    <div id="hosts" class="cards"></div>
+  </section>
+  <section>
+    <h2>Resources</h2>
+    <table id="resources"><thead><tr><th>Resource</th><th>Kept on</th><th>Keeps quiet</th><th>Now</th></tr></thead><tbody></tbody></table>
+  </section>
+  <section>
+    <h2>Running <span id="nrun" class="count"></span></h2>
+    <table id="running"><thead><tr><th>Job</th><th>Where</th><th>For</th><th>Command</th><th>Folder</th><th></th></tr></thead><tbody></tbody></table>
+  </section>
+  <section>
+    <h2>Waiting <span id="nwait" class="count"></span></h2>
+    <table id="waiting"><thead><tr><th>#</th><th>Job</th><th>Waited</th><th>Command</th><th>Why</th><th></th></tr></thead><tbody></tbody></table>
+  </section>
+  <section class="two">
+    <div>
+      <h2>Ended lately</h2>
+      <table id="recent"><thead><tr><th>Job</th><th>How</th><th>Took</th><th>Where</th><th>Ended</th><th>Command</th></tr></thead><tbody></tbody></table>
+    </div>
+    <div>
+      <h2>What happened</h2>
+      <ol id="events"></ol>
+    </div>
+  </section>
+</main>
+<script src="app.js"></script>
+</body>
+</html>

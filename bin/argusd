@@ -1,0 +1,15 @@
+#!/bin/sh
+# argusd -- the coordinator (server/main.mjs), with node found as bin/argus finds it
+here=$(dirname "$(readlink -f "$0")")
+node=${ARGUS_NODE:-$(command -v node 2>/dev/null)}
+if [ -z "$node" ]; then
+  node=$(ls -d "$HOME"/.nvm/versions/node/v*/bin/node 2>/dev/null | sort -V | tail -1)
+fi
+if [ -z "$node" ]; then
+  echo "argusd: no node here (set ARGUS_NODE)" >&2
+  exit 127
+fi
+case "$1" in
+  admin) shift; exec "$node" "$here/../server/admin.mjs" "$@" ;;
+  *) exec "$node" "$here/../server/main.mjs" "$@" ;;
+esac
