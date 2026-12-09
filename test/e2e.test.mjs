@@ -12,7 +12,7 @@ import { PGlite } from '@electric-sql/pglite';
 import { migrate, Store } from '../server/store.mjs';
 import { Coordinator } from '../server/coord.mjs';
 import { makeServer, Auth } from '../server/app.mjs';
-import { sha256, sleep } from '../lib/util.mjs';
+import { sha256, sleep, fillPattern } from '../lib/util.mjs';
 import { session } from '../lib/procs.mjs';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -197,6 +197,29 @@ test('a slot whose old lock file is held is not used', async () => {
   assert.equal(r.code, 0, r.err);
   assert.ok(r.ms >= 1500, `it waited (${r.ms} ms)`);
   holder.kill();
+});
+
+test('a folder whose old lock is held when the job is queued is waited for, not granted', async () => {
+  const d = dir('t11');
+  const holder = spawn('flock', [fillPattern(path.join(TMP, 'dir-{md5_12}.lock'), d), 'sleep', '2'], { stdio: 'ignore' });
+  await sleep(200);
+  const r = await cli(['run', '--dir', d, '--', 'true']);
+  assert.equal(r.code, 0, r.err);
+  assert.ok(r.ms >= 1500, `it waited (${r.ms} ms)`);
+  assert.doesNotMatch(r.err, /taken outside Argus/, 'it was never granted while the lock was held');
+  holder.kill();
+});
+
+test('a conflict reported after the start puts the job back in the queue', async () => {
+  coord.setHostState('main', 'drain', 'test');
+  const j = coord.createJob({ argv: ['true'], dir: dir('t12') }, 'test');
+  coord.setHostState('main', 'active', 'test');
+  assert.equal(j.state, 'granted');
+  coord.started(j.id, { pid: 1, sid: 1, pstart: 1 });
+  coord.conflict(j.id, 'a lock file was taken');
+  assert.equal(j.state === 'waiting' || j.state === 'granted', true, `it is ${j.state}`);
+  assert.equal(j.startedAt, null);
+  coord.cancel(j.id, 'test');
 });
 
 test('a job must be started on the main host; a hold may come from anywhere', async () => {

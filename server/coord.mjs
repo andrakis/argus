@@ -56,6 +56,7 @@ export class Coordinator {
     const t = this.now();
     for (const j of s.jobs) {
       j.version = 1; j.polls = 0; j.lastSeen = t;   // a restart gives every client a lease's time to come back
+      j.stop = false; j.cancel = false;
       this.jobs.set(j.id, j);
     }
     this.recent = s.recent;
@@ -185,13 +186,15 @@ export class Coordinator {
 
   // the job could not take its slot (an old lock file was held): wait again, and
   // leave that slot alone for a while
+  // (its client says so after it has reported the start, since the lock files
+  // are taken by the started command: 'running' is let back too)
   conflict(id, why) {
     const j = this.jobs.get(id);
-    if (!j || j.state !== 'granted') return;
+    if (!j || (j.state !== 'granted' && j.state !== 'running') || j.kind === 'hold') return;
     const h = this.hosts.get(j.host);
     if (h && j.slotIndex != null) h.blocked.set(j.slotIndex, this.now() + 15000);
-    this.event({ kind: 'conflict', jobId: id, host: j.host, text: `${id} could not take ${j.host} slot ${j.slotIndex}: ${why}` });
-    Object.assign(j, { state: 'waiting', host: null, slotIndex: null, grantedAt: null });
+    this.event({ kind: 'conflict', jobId: id, host: j.host, text: `${id} could not take ${j.host} slot ${j.slotIndex} or its folder: ${why}` });
+    Object.assign(j, { state: 'waiting', host: null, slotIndex: null, grantedAt: null, startedAt: null, pid: null, sid: null, pstart: null, stop: false });
     this.touch(j);
     this.schedule();
   }
@@ -313,7 +316,6 @@ export class Coordinator {
       this.finish(j, 'lost', { note: 'client lost' });
     }
     for (const h of this.hosts.values()) for (const [k, until] of h.blocked) if (until < t) h.blocked.delete(k);
-    if (this.checkLocks) this.readLocks();
     this.computeExternal();
     if (t - this.lastSample >= 60000) { this.lastSample = t; this.sample(); }
     this.schedule();
@@ -353,6 +355,7 @@ export class Coordinator {
   }
 
   placerInput() {
+    if (this.checkLocks) this.readLocks();     // a lock taken since the last tick must stop a grant now
     const t = this.now();
     const hosts = this.config.hosts.map(hc => {
       const h = this.hosts.get(hc.name);

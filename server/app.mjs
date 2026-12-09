@@ -108,9 +108,9 @@ export function makeServer({ coord, store, auth = new Auth(store), publicUrl = n
     return coord.view(j);
   });
   route('GET', '/api/jobs/:id', (req, p) => view(p.id));
-  route('GET', '/api/jobs/:id/wait', async (req, p, who, url) => {
+  route('GET', '/api/jobs/:id/wait', async (req, p, who, url, res) => {
     const ac = new AbortController();
-    req.on('close', () => ac.abort());
+    res.on('close', () => ac.abort());     // the client hung up (or the answer went)
     const v = await coord.wait(p.id, Number(url.searchParams.get('v') || 0), Math.min(Number(url.searchParams.get('ms') || 20000), 30000), ac.signal);
     if (!v) throw new HttpError(404, `no job ${p.id}`);
     return v;
@@ -176,7 +176,7 @@ export function makeServer({ coord, store, auth = new Auth(store), publicUrl = n
             if (!w) throw new HttpError(401, 'log in: a token (Authorization: Bearer) or a session from `argus login-link`');
             if (req.method !== 'GET' && !req.headers.authorization && !/json/.test(req.headers['content-type'] || '')) throw new HttpError(415, 'JSON only');
           }
-          const out = await r.fn(req, p, w, url);
+          const out = await r.fn(req, p, w, url, res);
           if (!res.headersSent && !res.destroyed) send(res, 200, out);
           return;
         }
