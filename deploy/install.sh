@@ -20,8 +20,9 @@ mkdir -p "$dst.new"
 for d in bin lib server web migrations deploy; do cp -R "$src/$d" "$dst.new/"; done
 cp "$src/package.json" "$dst.new/"
 [ -f "$src/pnpm-lock.yaml" ] && cp "$src/pnpm-lock.yaml" "$dst.new/"
+# (an install without --server keeps what the last one with it installed)
+if [ -d "$dst/node_modules" ]; then cp -R "$dst/node_modules" "$dst.new/"; fi
 if [ "$server" = 1 ]; then
-  if [ -d "$dst/node_modules" ]; then cp -R "$dst/node_modules" "$dst.new/"; fi
   (cd "$dst.new" && if command -v pnpm >/dev/null; then pnpm install --prod --frozen-lockfile >/dev/null; else npm install --omit=dev >/dev/null; fi)
 fi
 chmod +x "$dst.new"/bin/*

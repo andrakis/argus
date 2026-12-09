@@ -103,9 +103,10 @@ const liveJob = pred => [...coord.jobs.values()].find(pred);
 const ended = id => coord.recent.find(j => j.id === id);
 
 test('runs a job, and passes on its output and exit status', async () => {
-  const r = await cli(['run', '--dir', dir('t1'), '--', 'sh', '-c', 'echo out; echo err >&2; exit 3']);
+  const r = await cli(['run', '--dir', dir('t1'), '--', 'sh', '-c',
+    'echo out; echo err >&2; ls -l /proc/self/fd | grep -c "slot0[.]lock"; ls -l /proc/self/fd | grep -c "/dir-"; exit 3']);
   assert.equal(r.code, 3, r.err);
-  assert.equal(r.out, 'out\n');
+  assert.equal(r.out, 'out\n1\n0\n', "the job holds its slot's lock file open, and not its folder's");
   assert.match(r.err, /slot 0 on main/);
   assert.match(r.err, /err/);
   const j = coord.recent[0];
