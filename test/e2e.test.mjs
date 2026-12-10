@@ -290,3 +290,16 @@ test('five wrong passwords from one address shut it out, even with the right one
   assert.equal(shut.headers.get('set-cookie'), null);
   assert.equal((await login(PASSWORD, '203.0.113.10')).headers.get('location'), '/');
 });
+
+test('the page names its files by version, and a versioned file may be kept for good', async () => {
+  const html = await (await fetch(`${url}/`)).text();
+  const m = /src="app\.js\?v=([0-9a-f]{12})"/.exec(html);
+  assert.ok(m, 'app.js has a version');
+  assert.match(html, /href="style\.css\?v=[0-9a-f]{12}"/);
+  const kept = await fetch(`${url}/app.js?v=${m[1]}`);
+  assert.equal(kept.headers.get('cache-control'), 'public, max-age=31536000, immutable');
+  const plain = await fetch(`${url}/app.js`);
+  assert.equal(plain.headers.get('cache-control'), 'no-cache');
+  const stale = await fetch(`${url}/app.js?v=000000000000`);
+  assert.equal(stale.headers.get('cache-control'), 'no-cache', 'a version that is not the current one is not kept');
+});

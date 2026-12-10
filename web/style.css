@@ -70,3 +70,6 @@ code { background: var(--line); padding: 1px 5px; border-radius: 4px; }
 #loginmsg { flex-basis: 100%; margin: 0; min-height: 1em; color: var(--bad); }
 #linkhint { color: var(--muted); font-size: 12px; }
 [hidden] { display: none !important; }
+.top b { font-weight: 600; color: var(--text); }
+.top .o b { color: var(--warn); }
+.top .jobcmd { opacity: .75; }

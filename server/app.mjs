@@ -75,6 +75,25 @@ export class LoginLimit {
   succeeded(addr) { this.fails.delete(addr); }
 }
 
+// the page's files, versioned by content: { file: { mtimeMs, size, v } }
+const versions = new Map();
+export function webVersion(file) {
+  const full = path.join(WEB, file);
+  let st;
+  try { st = fs.statSync(full); } catch { return null; }
+  const c = versions.get(file);
+  if (c && c.mtimeMs === st.mtimeMs && c.size === st.size) return c.v;
+  const v = crypto.createHash('sha256').update(fs.readFileSync(full)).digest('hex').slice(0, 12);
+  versions.set(file, { mtimeMs: st.mtimeMs, size: st.size, v });
+  return v;
+}
+
+// index.html with each local src= and href= given its file's version
+function indexHtml() {
+  return fs.readFileSync(path.join(WEB, 'index.html'), 'utf8').replace(/\b(src|href)="([\w.-]+\.(?:js|css|svg))"/g,
+    (m, attr, f) => { const v = webVersion(f); return v ? `${attr}="${f}?v=${v}"` : m; });
+}
+
 // who is asking: behind a reverse proxy on this machine, the address it passes on
 function clientAddress(req) {
   const a = req.socket.remoteAddress || '';
@@ -302,14 +321,19 @@ export function makeServer({ coord, store, auth = new Auth(store), publicUrl = n
       if (file.includes('..') || !/^[\w.-]+$/.test(file)) throw new HttpError(404, 'not found');
       const full = path.join(WEB, file);
       if (!fs.existsSync(full)) throw new HttpError(404, 'not found');
+      // index.html names its files with ?v=<hash of the file>, so a cache in
+      // between (a CDN that gives scripts hours of browser cache, say) can keep
+      // each version as long as it likes: the next version has another address
+      const versioned = file !== 'index.html' && url.searchParams.get('v') === webVersion(file);
       res.writeHead(200, {
         'content-type': TYPES[path.extname(file)] || 'application/octet-stream',
-        'cache-control': 'no-cache',
+        'cache-control': versioned ? 'public, max-age=31536000, immutable' : 'no-cache',
         'content-security-policy': "default-src 'self'; style-src 'self'; img-src 'self' data:; frame-ancestors 'none'",
         'x-content-type-options': 'nosniff',
         'referrer-policy': 'no-referrer',
       });
-      fs.createReadStream(full).pipe(res);
+      if (file === 'index.html') res.end(indexHtml());
+      else fs.createReadStream(full).pipe(res);
     } catch (e) {
       // the coordinator's refusals are plain Errors (400); a bug is a TypeError or the like (500)
       const status = e.status || (e.constructor === Error ? 400 : 500);
