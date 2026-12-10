@@ -34,8 +34,9 @@ const config = {
     { name: 'laptop', ssh: 'laptop', slots: 2, cores: 2, shares: ['/home/me/src'], slow: ['network'] },
   ],
   resources: [
-    { name: 'chrome-9222', port: 9222, host: 'builder' },
-    { name: 'gpu', host: 'builder' },
+    { name: 'chrome-9222', port: 9222, host: 'builder', runsOn: 'laptop', about: "the laptop's Chrome, its CDP port tunnelled to the builder" },
+    { name: 'chrome-9224', port: 9224, host: 'builder', runsOn: 'tablet', about: 'Chrome Dev on the tablet, tunnelled to the builder' },
+    { name: 'gpu', host: 'builder', runsOn: 'builder', about: 'the graphics card, for one job at a time' },
   ],
 };
 const coord = new Coordinator({ config, store, now, checkLocks: false, hostname: 'builder' });
@@ -69,15 +70,18 @@ const busyOf = (h, extra = 0) => Math.round((runningOn(h).reduce((s, j) => s + M
 function report() {
   coord.report('builder', {
     cpus: 12, busy: busyOf('builder', 1.1), load: [6.2, 5.8, 5.1], uptime: 864000, mountsOk: true,
+    cpuModel: 'AMD Ryzen 9 7900 12-Core Processor',
+    // the laptop's tunnel is up; the tablet's is not
+    cdpUp: { 9222: { up: true, browser: 'Chrome/161.0.8198.0' }, 9224: { up: false, why: 'nothing is listening (is its tunnel up?)' } },
     mem: { total: 32 * GB, available: 14.5 * GB }, disk: { free: 212 * GB, total: 931 * GB },
     top: top('builder', [{ pid: 2210, sid: 2210, cpu: 1.1, cmd: '/usr/lib/firefox/firefox', short: 'firefox', cwd: '/home/me' }]),
   });
   coord.report('vm', {
-    cpus: 6, busy: busyOf('vm'), load: [3.1, 2.9, 2.4], uptime: 302000, mountsOk: true,
+    cpus: 6, busy: busyOf('vm'), load: [3.1, 2.9, 2.4], uptime: 302000, mountsOk: true, cpuModel: 'Intel(R) Xeon(R) E-2236 CPU @ 3.40GHz',
     mem: { total: 8 * GB, available: 3.2 * GB }, disk: { free: 41 * GB, total: 64 * GB }, top: top('vm'),
   });
   coord.report('laptop', {
-    cpus: 8, busy: busyOf('laptop', 0.4), load: [1.4, 1.2, 1.0], uptime: 41000, mountsOk: true,
+    cpus: 8, busy: busyOf('laptop', 0.4), load: [1.4, 1.2, 1.0], uptime: 41000, mountsOk: true, cpuModel: '11th Gen Intel(R) Core(TM) i5-1135G7 @ 2.40GHz',
     mem: { total: 16 * GB, available: 9.1 * GB }, disk: { free: 120 * GB, total: 256 * GB },
     top: top('laptop', [{ pid: 990, sid: 990, cpu: 0.4, cmd: '/opt/chrome/chrome --type=renderer', short: 'chrome --type=renderer', cwd: '/home/me' }]),
   });

@@ -11,7 +11,7 @@ project, started by people or by AI coding sessions) **where and when there is r
 - one web page shows every machine's load and memory, what runs where, what waits and why; from
   there you move, cancel, drain or pause.
 
-![The page: three machines (one on slow Wi-Fi), a held GPU, six running jobs and three waiting, each saying why](docs/screenshot.png)
+![The page: three machines with their processors (one on slow Wi-Fi), three resources (one whose tunnel is down), six running jobs and three waiting, each saying why](docs/screenshot.png)
 
 ```
 $ argus run -- make test
