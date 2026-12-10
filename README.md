@@ -19,7 +19,7 @@ argus: j412 slot 1 on builder, /home/me/src/game, 03:12:09 UTC, processors 4-6, 
 $ echo $?            # the job's exit status
 ```
 
-It is small: a coordinator (`argusd`, Node, with Postgres for its records), an agent on each machine
+It is small: a coordinator (`argusd`, Node, keeping its records in SQLite, a JSON file or Postgres), an agent on each machine
 (Node, no dependencies), a command line, and a page. Jobs are run by `argus run` itself, on its own
 machine or over ssh on another that shares the project folders, so their output, exit status and
 Ctrl+C behave as if run directly.
@@ -27,7 +27,7 @@ Ctrl+C behave as if run directly.
 ## Quick look
 
 ```
-argus run [--needs chrome-9222] [--remote-ok] [--host H] [--no-slot] -- CMD...
+argus run [--needs chrome-9222] [--remote-ok] [--heavy network] [--host H] [--no-slot] -- CMD...
 argus hold chrome-9222 --for 30m     # take a resource by hand; argus release ID
 argus status                         # machines, resources, running and waiting jobs
 argus cancel ID | move ID HOST | drain HOST | pause HOST | resume HOST
@@ -48,7 +48,7 @@ argus login-link                     # a one-time link that logs a browser in (o
 
 ```
 pnpm install
-pnpm test        # the placer's rules, and the whole thing end to end on this machine (PGlite, no database needed)
+pnpm test        # the placer's rules, every store, and the whole thing end to end (no database server needed)
 ```
 
 ## License

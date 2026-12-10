@@ -1,10 +1,11 @@
 // argusd: the coordinator. Reads ~/.config/argus/config.json (ARGUS_CONFIG), and
-// from ~/.config/argus/server.env or the environment: the database
-// (ARGUS_DATABASE_URL, or PGHOST, PGDATABASE, ...) and the page's password
-// (ARGUS_PASSWORD_HASH or ARGUS_PASSWORD).
+// from ~/.config/argus/server.env or the environment: the store (ARGUS_STORE:
+// sqlite:, json: or postgres:, see stores/index.mjs; SQLite in
+// ~/.local/state/argus/ if none) and the page's password (ARGUS_PASSWORD_HASH or
+// ARGUS_PASSWORD).
 import path from 'node:path';
 import { CONFIG_DIR, readJson, readEnvFile } from '../lib/util.mjs';
-import { openDatabase, migrate, Store } from './store.mjs';
+import { openStore, storeSpec } from './stores/index.mjs';
 import { Coordinator } from './coord.mjs';
 import { makeServer, parsePasswordHash } from './app.mjs';
 
@@ -24,9 +25,8 @@ if (env.ARGUS_PASSWORD_HASH) {
   password = { plain: env.ARGUS_PASSWORD };
 }
 
-const db = await openDatabase(env);
-await migrate(db);
-const store = new Store(db);
+const store = await openStore(storeSpec(env));
+await store.init();
 const coord = new Coordinator({ config, store });
 await coord.init();
 
@@ -34,7 +34,7 @@ const server = makeServer({ coord, store, publicUrl: config.publicUrl || null, p
 const listen = config.listen || {};
 server.listen(Number(env.ARGUS_PORT || listen.port || 3040), env.ARGUS_HOST || listen.host || '127.0.0.1', () => {
   const a = server.address();
-  console.log(`argusd: listening on ${a.address}:${a.port}, ${coord.config.hosts.length} host(s), ${coord.config.resources.length} resource(s); the page's login: ${password ? 'a password, or a link' : 'a link only'}`);
+  console.log(`argusd: listening on ${a.address}:${a.port}, ${coord.config.hosts.length} host(s), ${coord.config.resources.length} resource(s); store ${store.name}; the page's login: ${password ? 'a password, or a link' : 'a link only'}`);
 });
 
 const tick = setInterval(() => { try { coord.tick(); } catch (e) { console.error('argusd: tick:', e); } }, 2000);
@@ -47,7 +47,7 @@ async function stop(sig) {
   server.close();
   for (const w of [...coord.waiters]) w.resolve();
   await Promise.race([store.idle(), new Promise(r => setTimeout(r, 3000))]);
-  await db.end?.();
+  await store.close().catch(() => {});
   process.exit(0);
 }
 process.on('SIGTERM', () => stop('SIGTERM'));

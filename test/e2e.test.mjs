@@ -1,4 +1,4 @@
-// The coordinator (on PGlite) and the real command line, on this machine: a
+// The coordinator (on PGlite, or the store ARGUS_TEST_STORE names) and the real command line, on this machine: a
 // "main" host, and a "vm" host reached through a fake ssh that runs the far
 // command here.
 import { test, before, after } from 'node:test';
@@ -8,8 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { PGlite } from '@electric-sql/pglite';
-import { migrate, Store } from '../server/store.mjs';
+import { makeStore } from './stores.mjs';
 import { Coordinator } from '../server/coord.mjs';
 import { makeServer, Auth, hashPassword } from '../server/app.mjs';
 import { sha256, sleep, fillPattern } from '../lib/util.mjs';
@@ -19,7 +18,7 @@ const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'argus-test-'));
 const TOKEN = 'arg_test_token';
 const PASSWORD = 'correct horse';
-let db, store, coord, server, url, ticker, reporter;
+let store, coord, server, url, ticker, reporter;
 
 function config() {
   return {
@@ -44,10 +43,8 @@ shift
 export ARGUS_RUN_DIR=${path.join(TMP, 'runs')}
 exec sh -c "$1"
 `, { mode: 0o755 });
-  db = new PGlite();
-  await migrate(db);
-  await db.query('insert into tokens (name, hash) values ($1, $2)', ['test', sha256(TOKEN)]);
-  store = new Store(db);
+  store = await makeStore(process.env.ARGUS_TEST_STORE || 'postgres', TMP);
+  await store.addToken('test', sha256(TOKEN));
   coord = new Coordinator({ config: config(), store });
   await coord.init();
   server = makeServer({ coord, store, auth: new Auth(store), password: { hash: await hashPassword(PASSWORD) }, failDelayMs: 10 });
@@ -64,7 +61,8 @@ after(async () => {
   for (const w of [...coord.waiters]) w.resolve();
   server.closeAllConnections?.();
   await new Promise(r => server.close(r));
-  await db.close();
+  await store.idle();
+  await store.close();
   fs.rmSync(TMP, { recursive: true, force: true });
 });
 

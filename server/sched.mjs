@@ -4,12 +4,14 @@
 // hosts:     config order; each { name, main, slots, cores, cpus, shares[],
 //            state: 'active'|'drain'|'pause', fresh, mountsOk, busy (processors
 //            busy, or null), heldSlots[] (slot indexes held outside Argus),
-//            blockedSlots[] (indexes not to hand out for a while), overcommit }
+//            blockedSlots[] (indexes not to hand out for a while), overcommit,
+//            slow[] ('cpu', 'network': what it is slow at) }
 // resources: { name, capacity, host (jobs needing it run there), quiet[] (hosts
 //            it keeps quiet), onBusy: 'wait'|'pause', external (users outside Argus) }
 // jobs:      the unfinished ones, oldest first: { id, state:
 //            'waiting'|'granted'|'running', host, slotIndex, needs[], cores,
-//            slot (takes a slot), remoteOk, onlyHost, movedTo, dir, folderLock }
+//            slot (takes a slot), remoteOk, onlyHost, movedTo, dir, folderLock,
+//            heavy[] ('cpu', 'network': what it leans on) }
 // busyFolders: folders whose lock is held outside Argus
 //
 // Returns { grants: [{ id, host, slotIndex }], reasons: Map id -> why it waits,
@@ -113,6 +115,9 @@ export function place({ hosts, resources, jobs, busyFolders = [] }) {
         if (!under(j.dir, h.shares)) { if (target) why.push(`${h.name} does not share ${j.dir}`); continue; }
         if (!h.fresh) { why.push(`${h.name} is not reporting`); continue; }
         if (h.mountsOk === false) { why.push(`${h.name} has lost its shared folders`); continue; }
+        // a job that leans on what a worker is slow at goes elsewhere, unless sent there by name
+        const slow = slowFor(h, j);
+        if (slow.length && j.movedTo !== h.name && j.onlyHost !== h.name) { why.push(`${h.name} is slow at ${slow.join(' and ')}`); continue; }
       }
       if (h.state === 'pause') { why.push(`${h.name} is paused`); continue; }
       if (h.state === 'drain') { why.push(`${h.name} is drained`); continue; }
@@ -146,6 +151,12 @@ export function place({ hosts, resources, jobs, busyFolders = [] }) {
     if (j.folderLock) folders.add(j.dir);
   }
   return { grants, reasons, stop, quiet };
+}
+
+// what of the job's heavy use this host is slow at (the main host never counts as slow)
+export function slowFor(h, j) {
+  if (h.main) return [];
+  return (j.heavy || []).filter(x => (h.slow || []).includes(x));
 }
 
 // Room on a host's processors: its Argus jobs' cores, plus what is busy outside

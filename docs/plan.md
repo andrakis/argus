@@ -160,11 +160,12 @@ It is installed with an atomic `mv`, because a running shell script reads its fi
 
 ## Storage
 
-Postgres, through `ARGUS_DATABASE_URL` (in `~/.config/argus/server.env`, never in the
-repository); on one machine a Unix-socket URL with peer authentication needs no password.
-Placing jobs works from memory: the queue and the leases are small and change every few seconds.
-Every change is written through to the database, and a restarted `argusd` reloads the waiting and
-running jobs from it. Tables:
+A store behind a small interface (`server/stores/`): SQLite by default (Node's own `node:sqlite`,
+no server, no package), a JSON text file, or Postgres; chosen by `ARGUS_STORE` in
+`~/.config/argus/server.env` (never in the repository). One test suite runs against all of them.
+MySQL/MariaDB and Redis are next (their drivers loaded only when chosen). Placing jobs works from memory: the queue and the leases are small and change every few seconds.
+Every change is written through to the store, and a restarted `argusd` reloads the waiting and
+running jobs from it. Tables (SQL stores; the JSON file keeps the same records as lines):
 
 | Table | Holds |
 |-------|-------|
@@ -178,8 +179,8 @@ running jobs from it. Tables:
 The history is what makes a database worth it: how long a project's `make test-x` usually takes
 and where, so a later version can place the long jobs first and say "about 20 min" in `argus
 status`. If the database stops answering, `argusd` keeps placing jobs from memory, retries the
-writes, and the page says so. The tests run against PGlite (Postgres in-process), so they need no
-database.
+writes, and the page says so. The tests run against PGlite (Postgres in-process), SQLite and a
+JSON file, so they need no database server.
 
 ## Security and privacy
 

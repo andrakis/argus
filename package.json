@@ -5,7 +5,7 @@
   "type": "module",
   "private": true,
   "bin": { "argus": "bin/argus" },
-  "engines": { "node": ">=22" },
+  "engines": { "node": ">=22.13" },
   "scripts": {
     "start": "node server/main.mjs",
     "test": "node --test --test-concurrency=1 test/*.test.mjs"

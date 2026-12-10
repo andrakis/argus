@@ -1,13 +1,14 @@
-// Things done with the database directly, on the coordinator's machine:
-//   node server/admin.mjs token NAME      a new API token (for an agent or a client); printed once
-//   node server/admin.mjs tokens          the tokens' names and when each was last used
-//   node server/admin.mjs revoke NAME     delete a name's tokens
-//   node server/admin.mjs login-link      a one-time link that logs a browser in
-//   node server/admin.mjs hash-password   asks for the page's password (or reads it
-//                                         from a pipe) and prints ARGUS_PASSWORD_HASH=...
+// Things done with the store directly, on the coordinator's machine (argusd admin ...):
+//   token NAME      a new API token (for an agent or a client); printed once
+//   tokens          the tokens' names and when each was last used
+//   revoke NAME     delete a name's tokens
+//   login-link      a one-time link that logs a browser in
+//   hash-password   asks for the page's password (or reads it from a pipe) and
+//                   prints ARGUS_PASSWORD_HASH=...
+//   store           which store argusd uses (ARGUS_STORE, or the default)
 import path from 'node:path';
 import { CONFIG_DIR, readJson, readEnvFile, randomToken, sha256 } from '../lib/util.mjs';
-import { openDatabase, migrate, Store } from './store.mjs';
+import { openStore, storeSpec } from './stores/index.mjs';
 import { Auth, hashPassword } from './app.mjs';
 
 const env = { ...readEnvFile(path.join(CONFIG_DIR, 'server.env')), ...process.env };
@@ -47,26 +48,29 @@ if (cmd === 'hash-password') {
   process.exit(0);
 }
 
-const db = await openDatabase(env);
-await migrate(db);
+if (cmd === 'store') {   // which store argusd would use
+  console.log(storeSpec(env).replace(/\/\/[^@/]*@/, '//…@'));
+  process.exit(0);
+}
+
+const store = await openStore(storeSpec(env));
+await store.init();
+const iso = ms => (ms ? new Date(ms).toISOString() : 'never');
 try {
   if (cmd === 'token' && arg) {
     const t = randomToken('arg_');
-    await db.query('insert into tokens (name, hash) values ($1, $2)', [arg, sha256(t)]);
+    await store.addToken(arg, sha256(t));
     console.log(t);
   } else if (cmd === 'tokens') {
-    for (const r of (await db.query('select name, created_at, last_used from tokens order by id')).rows) {
-      console.log(`${r.name}\tmade ${r.created_at.toISOString()}\tlast used ${r.last_used ? r.last_used.toISOString() : 'never'}`);
-    }
+    for (const r of await store.listTokens()) console.log(`${r.name}\tmade ${iso(r.createdAt)}\tlast used ${iso(r.lastUsed)}`);
   } else if (cmd === 'revoke' && arg) {
-    const r = await db.query('delete from tokens where name = $1', [arg]);
-    console.log(`${r.rowCount} token(s) revoked`);
+    console.log(`${await store.revokeTokens(arg)} token(s) revoked`);
   } else if (cmd === 'login-link') {
     const config = readJson(env.ARGUS_CONFIG || path.join(CONFIG_DIR, 'config.json'), {});
     const base = config.publicUrl || `http://127.0.0.1:${config.listen?.port || 3040}`;
-    console.log(await new Auth(new Store(db)).loginLink(base));
+    console.log(await new Auth(store).loginLink(base));
   } else {
-    console.error('usage: node server/admin.mjs token NAME | tokens | revoke NAME | login-link | hash-password');
+    console.error('usage: argusd admin token NAME | tokens | revoke NAME | login-link | hash-password | store');
     process.exitCode = 2;
   }
-} finally { await db.end(); }
+} finally { await store.idle(); await store.close(); }

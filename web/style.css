@@ -73,3 +73,4 @@ code { background: var(--line); padding: 1px 5px; border-radius: 4px; }
 .top b { font-weight: 600; color: var(--text); }
 .top .o b { color: var(--warn); }
 .top .jobcmd { opacity: .75; }
+.pill.slow { background: color-mix(in srgb, var(--warn) 20%, transparent); color: var(--warn); }

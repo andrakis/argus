@@ -78,11 +78,12 @@ function hostCard(hst, s) {
   const memUsed = hst.mem ? hst.mem.total - hst.mem.available : 0;
   const tops = (hst.top || []).filter(p => p.cpu >= 0.2).slice(0, 4);
   return h('div', { class: `card${down ? ' off' : ''}` },
-    h('h3', {}, hst.name, h('span', { class: `pill ${state}` }, label), hst.main ? h('span', { class: 'pill' }, 'main') : null),
+    h('h3', {}, hst.name, h('span', { class: `pill ${state}` }, label), hst.main ? h('span', { class: 'pill' }, 'main') : null,
+      (hst.slow || []).map(k => h('span', { class: 'pill slow', title: `jobs marked --heavy ${k} go elsewhere` }, `slow ${k}`))),
     h('div', { class: 'row' }, h('b', {}, 'Slots'), h('div', { class: 'slots' },
       Array.from({ length: hst.slots }, (_, i) => {
-        const j = used.get(i), old = hst.heldOutside.includes(i);
-        return h('div', { class: `slot${j ? ' used' : old ? ' old' : ''}`, title: j ? `${j.id}: ${(j.argv || []).join(' ')}` : old ? 'held by an old c4-lock' : 'free' });
+        const j = used.get(i), old = !j && hst.heldOutside.includes(i);
+        return h('div', { class: `slot${j ? ' used' : old ? ' old' : ''}`, title: j ? `${j.id}: ${(j.argv || []).join(' ')}` : old ? 'held outside Argus (an older lock script)' : 'free' });
       })), h('span', {}, `${hst.cores} processors each`)),
     h('div', { class: 'row' }, h('b', {}, 'CPU'),
       bar([['argus', 0, argus / cpus, `Argus jobs: ${argus.toFixed(1)}`], ['outside', argus / cpus, outside / cpus, `outside Argus: ${outside.toFixed(1)}`]]),

@@ -119,3 +119,29 @@ test('a host that is not reporting, or lost its mounts, takes nothing', () => {
   assert.equal(r.grants.length, 0);
   assert.match(r.reasons.get(j.id), /not reporting.*lost its shared folders/);
 });
+
+test('a job heavy on the network skips a worker with a slow network, and takes the next', () => {
+  const full = [0, 1, 2].map(i => job({ state: 'running', host: 'main', slotIndex: i, dir: `/src/r${i}` }));
+  const io = job({ dir: '/src/io', remoteOk: true, heavy: ['network'] });
+  const cpu = job({ dir: '/src/cpu', remoteOk: true });
+  const hosts = [main(), host('laptop', { slow: ['network'] }), host('vm')];
+  const r = place({ hosts, resources: [], jobs: [...full, io, cpu] });
+  assert.deepEqual(r.grants.map(g => [g.id, g.host]), [[io.id, 'vm'], [cpu.id, 'laptop']]);
+});
+
+test('with nowhere else, a heavy job waits and says why; sent there by name, it goes', () => {
+  const full = [0, 1, 2].map(i => job({ state: 'running', host: 'main', slotIndex: i, dir: `/src/r${i}` }));
+  const io = job({ dir: '/src/io2', remoteOk: true, heavy: ['network', 'cpu'] });
+  const hosts = [main(), host('laptop', { slow: ['cpu', 'network'] })];
+  let r = place({ hosts, resources: [], jobs: [...full, io] });
+  assert.equal(r.grants.length, 0);
+  assert.match(r.reasons.get(io.id), /laptop is slow at network and cpu/);
+  r = place({ hosts, resources: [], jobs: [...full, { ...io, movedTo: 'laptop' }] });
+  assert.deepEqual(r.grants.map(g => g.host), ['laptop']);
+});
+
+test('the main host is never too slow for a job', () => {
+  const io = job({ dir: '/src/io3', heavy: ['network'] });
+  const r = place({ hosts: [main({ slow: ['network'] })], resources: [], jobs: [io] });
+  assert.deepEqual(r.grants.map(g => g.host), ['main']);
+});

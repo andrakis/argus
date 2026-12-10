@@ -122,11 +122,10 @@ export class Auth {
     if (!raw) return null;
     const h = sha256(raw);
     if (this.tokens.has(h)) return this.tokens.get(h);
-    const r = await this.store.query('select name from tokens where hash = $1', [h]);
-    if (!r.rows.length) return null;
-    const who = { name: r.rows[0].name };
+    const who = await this.store.findToken(h);
+    if (!who) return null;
     this.tokens.set(h, who);
-    this.store.write('update tokens set last_used = now() where hash = $1', [h]);
+    this.store.touchToken(h, Date.now());
     return who;
   }
 
@@ -135,38 +134,37 @@ export class Auth {
     const h = sha256(raw);
     const c = this.sessions.get(h);
     if (c && c.expires > Date.now()) return c.who;
-    const r = await this.store.query('select expires_at from sessions where hash = $1 and expires_at > now()', [h]);
-    if (!r.rows.length) return null;
+    const expires = await this.store.findSession(h, Date.now());
+    if (!expires) return null;
     const who = { name: 'page' };
-    this.sessions.set(h, { who, expires: new Date(r.rows[0].expires_at).getTime() });
+    this.sessions.set(h, { who, expires });
     return who;
   }
 
   async loginLink(base) {
     const raw = randomToken();
-    await this.store.query("insert into login_links (hash, expires_at) values ($1, now() + interval '15 minutes')", [sha256(raw)]);
+    await this.store.addLoginLink(sha256(raw), Date.now() + 15 * 60000);
     return `${base.replace(/\/$/, '')}/login?t=${raw}`;
   }
 
   // a link's one use: a session for the browser that opens it
   async useLink(raw) {
-    const r = await this.store.query(`update login_links set used_at = now() where hash = $1 and used_at is null
-      and expires_at > now() returning hash`, [sha256(raw || '')]);
-    if (!r.rows.length) return null;
+    if (!await this.store.useLoginLink(sha256(raw || ''), Date.now())) return null;
     return this.newSession();
   }
 
   // a browser's login: the cookie's value, kept hashed
   async newSession() {
     const s = randomToken();
-    await this.store.query(`insert into sessions (hash, expires_at) values ($1, now() + interval '${SESSION_DAYS} days')`, [sha256(s)]);
+    const t = Date.now();
+    await this.store.addSession(sha256(s), t + SESSION_DAYS * 86400e3, t);
     return s;
   }
 
   async logout(raw) {
     if (!raw) return;
     this.sessions.delete(sha256(raw));
-    await this.store.query('delete from sessions where hash = $1', [sha256(raw)]);
+    await this.store.deleteSession(sha256(raw));
   }
 }
 

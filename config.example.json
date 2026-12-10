@@ -23,7 +23,8 @@
       "ssh": "laptop-linux",
       "slots": 2,
       "cores": 3,
-      "shares": ["~/src"]
+      "shares": ["~/src"],
+      "slow": ["network"]
     }
   ],
   "resources": [

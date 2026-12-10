@@ -7,6 +7,14 @@ import { fileLocks, lockHolders } from '../lib/procs.mjs';
 
 const LIVE = new Set(['waiting', 'granted', 'running']);
 const FRESH_MS = 20000;
+export const SLOW_KINDS = ['cpu', 'network'];
+
+// a list of 'cpu' / 'network' (a string with commas will do)
+function kinds(v, what) {
+  const list = (Array.isArray(v) ? v : String(v || '').split(',')).map(x => String(x).trim().toLowerCase()).filter(Boolean);
+  for (const k of list) if (!SLOW_KINDS.includes(k)) throw new Error(`${what}: "${k}" is not one of ${SLOW_KINDS.join(', ')}`);
+  return [...new Set(list)];
+}
 
 export function normalizeConfig(c) {
   const hosts = (c.hosts || []).map((h, i) => ({
@@ -16,6 +24,7 @@ export function normalizeConfig(c) {
     shares: (h.shares || []).map(expandHome),
     slotLocks: (h.slotLocks || []).map(expandHome),
     runner: h.runner || '$HOME/opt/argus/bin/argus-remote-run',
+    slow: kinds(h.slow, `host ${h.name}: slow`),
   }));
   if (!hosts.some(h => h.main) && hosts.length) hosts[0].main = true;
   return {
@@ -103,6 +112,7 @@ export class Coordinator {
       cores: kind === 'hold' ? 0 : spec.cores != null ? Number(spec.cores) : null,   // null: the host's
       slot: kind === 'hold' ? false : spec.slot !== false,
       remoteOk: !!spec.remoteOk, onlyHost: spec.onlyHost || null, movedTo: null,
+      heavy: kind === 'hold' ? [] : kinds(spec.heavy, 'heavy'),
       folderLock: kind === 'hold' ? false : spec.folderLock !== false,
       limit: spec.limit ?? d.limit, report: spec.report ?? d.report,
       expiresAt: kind === 'hold' ? t + 1000 * Math.min(Number(spec.seconds || 1800), 4 * 3600) : null,
@@ -138,7 +148,7 @@ export class Coordinator {
     return {
       id: j.id, kind: j.kind, state: j.state, version: j.version,
       project: j.project, label: j.label, dir: j.dir, argv: j.argv, needs: j.needs,
-      cores: j.cores, slot: j.slot, remoteOk: j.remoteOk, onlyHost: j.onlyHost, movedTo: j.movedTo,
+      cores: j.cores, slot: j.slot, remoteOk: j.remoteOk, onlyHost: j.onlyHost, movedTo: j.movedTo, heavy: j.heavy || [],
       host: j.host, slotIndex: j.slotIndex, main: h ? !!h.main : null,
       ssh: h && !h.main ? h.ssh : null, runner: h && !h.main ? h.runner : null, nice: h ? h.nice : null,
       slotLock: h && j.slotIndex != null ? h.slotLocks[j.slotIndex] || null : null,
@@ -362,7 +372,7 @@ export class Coordinator {
       const fresh = !!h.report && t - h.reportAt <= FRESH_MS;
       return {
         name: hc.name, main: hc.main, slots: hc.slots, cores: hc.cores, shares: hc.shares,
-        overcommit: hc.overcommit, state: h.state, fresh,
+        overcommit: hc.overcommit, state: h.state, fresh, slow: hc.slow,
         cpus: fresh ? h.report.cpus : null, busy: fresh ? h.report.busy : null,
         mountsOk: fresh ? h.report.mountsOk !== false : null,
         heldSlots: this.heldSlots.get(hc.name) || [], blockedSlots: [...h.blocked.keys()],
@@ -417,13 +427,13 @@ export class Coordinator {
     for (const j of live) if (j.sid) sidJob.set(`${j.host}:${j.sid}`, j.id);
     return {
       now: t,
-      db: { ok: !this.store.error, error: this.store.error, queued: this.store.queue.length },
+      db: { ok: !this.store.error, error: this.store.error, queued: this.store.pending, store: this.store.name || null },
       hosts: this.config.hosts.map(hc => {
         const h = this.hosts.get(hc.name);
         const r = h.report;
         const fresh = !!r && t - h.reportAt <= FRESH_MS;
         return {
-          name: hc.name, main: hc.main, state: h.state, slots: hc.slots, cores: hc.cores,
+          name: hc.name, main: hc.main, state: h.state, slots: hc.slots, cores: hc.cores, slow: hc.slow,
           fresh, reportAge: r ? Math.round((t - h.reportAt) / 1000) : null,
           cpus: r?.cpus ?? null, busy: r?.busy ?? null, load: r?.load ?? null, mem: r?.mem ?? null,
           disk: r?.disk ?? null, mountsOk: r?.mountsOk ?? null, uptime: r?.uptime ?? null,

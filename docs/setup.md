@@ -16,30 +16,36 @@ not change what runs.
 
 ## Needs
 
-- Linux, Node 22 or later (a plain ssh login without node on `PATH` is fine: `bin/argus` looks in
-  nvm's folder), `flock`, `taskset`, `setsid`, `ss` (util-linux and iproute2).
-- On the builder: Postgres, and pnpm or npm.
+- Linux, Node 22.13 or later (a plain ssh login without node on `PATH` is fine: `bin/argus` looks
+  in nvm's folder), `flock`, `taskset`, `setsid`, `ss` (util-linux and iproute2).
+- On the builder: pnpm or npm. No database server is needed: Argus keeps its record in SQLite by
+  default (Node's own), or a JSON file, or Postgres if you have one.
 - ssh from the builder to each worker, without a password (the same as `ssh vm true` working).
 
 ## The coordinator (builder)
 
-1. A database. As a Postgres superuser, the simplest is a role for your own account, reached over
-   the local socket with peer authentication, so there is no password to keep:
+1. Where Argus keeps its record (jobs, events, logins): `ARGUS_STORE` in
+   `~/.config/argus/server.env`. Without it, SQLite in `~/.local/state/argus/argus.db`, and there
+   is nothing to set up.
+
+   | `ARGUS_STORE=` | |
+   |---|---|
+   | `sqlite:~/.local/state/argus/argus.db` | the default: one file, Node's own SQLite |
+   | `json:~/.local/state/argus/argus.jsonl` | a JSON text file you can read; for small setups (it keeps the last 2000 ended jobs) |
+   | `postgres://user@host/argus` | Postgres; `postgres:` alone takes `PGHOST`, `PGDATABASE`, ... |
+
+   For Postgres on the same machine, the simplest is a role for your own account over the local
+   socket with peer authentication, so there is no password to keep:
 
    ```
    sudo -u postgres createuser $USER
    sudo -u postgres createdb -O $USER argus
    ```
 
-   and `~/.config/argus/server.env`:
-
-   ```
-   PGHOST=/var/run/postgresql
-   PGDATABASE=argus
-   ```
-
-   (or `ARGUS_DATABASE_URL=postgres://...` for any other server). The schema is made at start.
-   The page's password goes in this file too (see [The page](#the-page)).
+   and in `server.env`: `PGHOST=/var/run/postgresql` and `PGDATABASE=argus` (those two alone also
+   mean Postgres, as does `ARGUS_DATABASE_URL`). Every store makes its schema at start;
+   `argusd admin store` says which one is in use. MySQL/MariaDB and Redis are planned. The page's
+   password goes in this file too (see [The page](#the-page)).
 
 2. `~/.config/argus/config.json`, from [config.example.json](../config.example.json):
 
@@ -50,7 +56,9 @@ not change what runs.
      `cores` (processors per slot; slot *k* is pinned to the *k*-th group counted down from the
      top), `nice`, `overcommit` (processors a host may be over by, default 1), and for workers
      `ssh` (the target for `ssh`) and `shares` (the folders it mounts; a job may go there only from
-     under one of them).
+     under one of them), and `slow`: what a worker is slow at, `["network"]` (on Wi-Fi, say, or
+     mounting the folders over a slow link) and/or `["cpu"]`. A job marked `argus run --heavy
+     network` (or `cpu`) does not go to a worker slow at it, unless sent there by name.
    - `resources`: `name`, `capacity` (default 1), `host` (jobs that need it run there), `port` (a
      TCP port on that host: connections to it from outside a job that holds it mark it busy),
      `quiet` (hosts that take no new jobs while it is held) and `onBusy` (`wait`: a claim waits
