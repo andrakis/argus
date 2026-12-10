@@ -141,6 +141,9 @@ back as for any worker).
   reading files and sending any back. Jobs still run whatever their sender asks, as the worker's
   user, so give it a user of its own that owns nothing else.
 - Its agent reports over HTTPS to the page's address, so nothing at home is opened to it.
+- Its jobs get no `PATH` from the builder: the job runner puts nvm's newest node on `PATH` when
+  there is no `node`, and anything else its jobs need (a `PATH`, say) goes in the worker's
+  `~/.config/argus/job.env`, a shell file read before each job.
 
 On the worker (as root, then as the new user):
 

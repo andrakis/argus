@@ -38,6 +38,15 @@ done
 # shellcheck disable=SC1090
 . "$ar_r/$ar_id.env"
 rm -f "$ar_r/$ar_id.env"
+# this worker's own settings for its jobs (PATH, say), if it has any
+# shellcheck disable=SC1090
+[ -f "$HOME/.config/argus/job.env" ] && . "$HOME/.config/argus/job.env"
+# a copy worker gets no PATH from the sender, and a plain ssh login has no nvm:
+# nvm's newest node, when there is no node on PATH
+if ! command -v node >/dev/null 2>&1; then
+  ar_nvm=$(ls -d "$HOME"/.nvm/versions/node/v*/bin 2>/dev/null | sort -V | tail -1)
+  [ -n "$ar_nvm" ] && PATH="$ar_nvm:$PATH" && export PATH
+fi
 cd "$ar_dir" || { echo "argus-remote-run: no $ar_dir on $(hostname)" >&2; exit 127; }
 exec 3<&0
 rm -f "$ar_r/$ar_id.pgid"
