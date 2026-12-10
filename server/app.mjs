@@ -2,14 +2,99 @@
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
+import crypto from 'node:crypto';
+import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
-import { sha256, randomToken } from '../lib/util.mjs';
+import { sha256, randomToken, sleep } from '../lib/util.mjs';
 
 const WEB = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'web');
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml' };
 const SESSION_DAYS = 30;
 
 class HttpError extends Error { constructor(status, msg) { super(msg); this.status = status; } }
+
+// The page's password (ARGUS_PASSWORD, or ARGUS_PASSWORD_HASH from `argusd admin
+// hash-password`): scrypt:N:r:p:SALT:KEY, salt and key in base64url.
+const scrypt = promisify(crypto.scrypt);
+const SCRYPT = { N: 32768, r: 8, p: 1 };
+const scryptOpts = (N, r, p) => ({ N, r, p, maxmem: 256 * N * r });
+
+export async function hashPassword(pw) {
+  const salt = crypto.randomBytes(16);
+  const key = await scrypt(String(pw).normalize('NFC'), salt, 32, scryptOpts(SCRYPT.N, SCRYPT.r, SCRYPT.p));
+  return ['scrypt', SCRYPT.N, SCRYPT.r, SCRYPT.p, salt.toString('base64url'), key.toString('base64url')].join(':');
+}
+
+export function parsePasswordHash(h) {
+  const m = /^scrypt:(\d+):(\d+):(\d+):([\w-]+):([\w-]+)$/.exec(String(h || '').trim());
+  if (!m) return null;
+  const [N, r, p] = [m[1], m[2], m[3]].map(Number);
+  if (N < 2 || (N & (N - 1)) || N > 1 << 20 || r < 1 || r > 32 || p < 1 || p > 16) return null;
+  return { N, r, p, salt: Buffer.from(m[4], 'base64url'), key: Buffer.from(m[5], 'base64url') };
+}
+
+// does PW match the configured { plain } or { hash }?
+export async function checkPassword(pw, { plain = null, hash = null } = {}) {
+  pw = String(pw ?? '').normalize('NFC');
+  if (hash) {
+    const h = typeof hash === 'string' ? parsePasswordHash(hash) : hash;
+    if (!h) return false;
+    const got = await scrypt(pw, h.salt, h.key.length, scryptOpts(h.N, h.r, h.p));
+    return crypto.timingSafeEqual(got, h.key);
+  }
+  if (plain) {
+    const d = s => crypto.createHash('sha256').update(s).digest();
+    return crypto.timingSafeEqual(d(pw), d(String(plain).normalize('NFC')));
+  }
+  return false;
+}
+
+// Wrong passwords: 5 per address in 15 minutes, 30 from everyone; then that
+// address (or everyone) waits out the window.
+export class LoginLimit {
+  constructor({ perAddress = 5, total = 30, windowMs = 15 * 60000, now = Date.now } = {}) {
+    Object.assign(this, { perAddress, total, windowMs, now, fails: new Map(), all: [] });
+  }
+  #trim() {
+    const since = this.now() - this.windowMs;
+    this.all = this.all.filter(t => t > since);
+    for (const [a, ts] of this.fails) {
+      const kept = ts.filter(t => t > since);
+      if (kept.length) this.fails.set(a, kept); else this.fails.delete(a);
+    }
+  }
+  blocked(addr) {
+    this.#trim();
+    return (this.fails.get(addr)?.length || 0) >= this.perAddress || this.all.length >= this.total;
+  }
+  failed(addr) {
+    const t = this.now();
+    this.fails.set(addr, [...(this.fails.get(addr) || []), t]);
+    this.all.push(t);
+  }
+  succeeded(addr) { this.fails.delete(addr); }
+}
+
+// who is asking: behind a reverse proxy on this machine, the address it passes on
+function clientAddress(req) {
+  const a = req.socket.remoteAddress || '';
+  if (a === '127.0.0.1' || a === '::1' || a === '::ffff:127.0.0.1') {
+    const h = req.headers['cf-connecting-ip'] || req.headers['x-real-ip'];
+    if (h) return String(h).split(',')[0].trim();
+  }
+  return a;
+}
+
+async function formBody(req) {
+  let size = 0;
+  const chunks = [];
+  for await (const c of req) {
+    size += c.length;
+    if (size > 4096) throw new HttpError(413, 'too large');
+    chunks.push(c);
+  }
+  return new URLSearchParams(Buffer.concat(chunks).toString('utf8'));
+}
 
 export class Auth {
   constructor(store) { this.store = store; this.tokens = new Map(); this.sessions = new Map(); }
@@ -49,6 +134,11 @@ export class Auth {
     const r = await this.store.query(`update login_links set used_at = now() where hash = $1 and used_at is null
       and expires_at > now() returning hash`, [sha256(raw || '')]);
     if (!r.rows.length) return null;
+    return this.newSession();
+  }
+
+  // a browser's login: the cookie's value, kept hashed
+  async newSession() {
     const s = randomToken();
     await this.store.query(`insert into sessions (hash, expires_at) values ($1, now() + interval '${SESSION_DAYS} days')`, [sha256(s)]);
     return s;
@@ -92,7 +182,10 @@ function secure(req) {
   return req.headers['x-forwarded-proto'] === 'https' || !!req.socket.encrypted;
 }
 
-export function makeServer({ coord, store, auth = new Auth(store), publicUrl = null }) {
+// password: { plain } or { hash } for the page's password login, or null for
+// login links only; failDelayMs slows each wrong password down.
+export function makeServer({ coord, store, auth = new Auth(store), publicUrl = null, password = null, limit = new LoginLimit(), failDelayMs = 500 }) {
+  const usePassword = !!(password && (password.plain || password.hash));
   const routes = [];
   const route = (method, pattern, fn, open = false) => {
     const keys = [];
@@ -101,6 +194,7 @@ export function makeServer({ coord, store, auth = new Auth(store), publicUrl = n
   };
 
   route('GET', '/api/health', () => ({ ok: true, db: !store.error, jobs: coord.jobs.size }), true);
+  route('GET', '/api/login', () => ({ password: usePassword }), true);
   route('GET', '/api/state', () => coord.snapshot());
   route('POST', '/api/jobs', async (req, p, who) => {
     const spec = await body(req);
@@ -144,18 +238,39 @@ export function makeServer({ coord, store, auth = new Auth(store), publicUrl = n
     return auth.session(cookies(req).argus_session);
   }
 
+  const loggedIn = (req, res, s) => {
+    res.writeHead(303, {
+      location: '/',
+      'set-cookie': `argus_session=${s}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${SESSION_DAYS * 86400}${secure(req) ? '; Secure' : ''}`,
+    });
+    res.end();
+  };
+  const back = (res, why) => { res.writeHead(303, { location: `/?login=${why}` }); res.end(); };
+
+  // the page's form: the password, from a form post
+  async function passwordLogin(req, res) {
+    if (!usePassword) return back(res, 'off');
+    const addr = clientAddress(req);
+    const pw = (await formBody(req)).get('password') || '';
+    if (limit.blocked(addr)) return back(res, 'wait');
+    if (await checkPassword(pw, password)) {
+      limit.succeeded(addr);
+      return loggedIn(req, res, await auth.newSession());
+    }
+    limit.failed(addr);
+    console.log(`argusd: a wrong password from ${addr}`);
+    await sleep(failDelayMs);
+    return back(res, limit.blocked(addr) ? 'wait' : 'wrong');
+  }
+
   async function handle(req, res) {
     const url = new URL(req.url, 'http://x');
     try {
+      if (url.pathname === '/login' && req.method === 'POST') return await passwordLogin(req, res);
       if (url.pathname === '/login') {
         const s = await auth.useLink(url.searchParams.get('t'));
         if (!s) { res.writeHead(403, { 'content-type': 'text/plain' }); res.end('That login link is used or out of date: make another with `argus login-link`.\n'); return; }
-        res.writeHead(303, {
-          location: '/',
-          'set-cookie': `argus_session=${s}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${SESSION_DAYS * 86400}${secure(req) ? '; Secure' : ''}`,
-        });
-        res.end();
-        return;
+        return loggedIn(req, res, s);
       }
       if (url.pathname === '/logout' && req.method === 'POST') {
         await auth.logout(cookies(req).argus_session);
@@ -173,7 +288,7 @@ export function makeServer({ coord, store, auth = new Auth(store), publicUrl = n
           let w = null;
           if (!r.open) {
             w = await who(req);
-            if (!w) throw new HttpError(401, 'log in: a token (Authorization: Bearer) or a session from `argus login-link`');
+            if (!w) throw new HttpError(401, 'log in: a token (Authorization: Bearer), or the page\'s login (its password, or a link from `argus login-link`)');
             if (req.method !== 'GET' && !req.headers.authorization && !/json/.test(req.headers['content-type'] || '')) throw new HttpError(415, 'JSON only');
           }
           const out = await r.fn(req, p, w, url, res);

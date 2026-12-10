@@ -62,3 +62,11 @@ td.empty { color: var(--muted); text-align: center; }
 #events li { padding: 5px 10px; border-bottom: 1px solid var(--line); font-size: 12px; }
 #events time { color: var(--muted); margin-right: 8px; font-variant-numeric: tabular-nums; }
 code { background: var(--line); padding: 1px 5px; border-radius: 4px; }
+#login { max-width: 420px; margin: 40px auto; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 16px 20px; }
+#pwform { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+#pwform input { flex: 1; font: inherit; padding: 5px 9px; border: 1px solid var(--line); border-radius: 5px; background: var(--bg); color: var(--text); }
+#pwform input:focus { outline: none; border-color: var(--accent); }
+#pwform button { font-size: 14px; padding: 5px 14px; }
+#loginmsg { flex-basis: 100%; margin: 0; min-height: 1em; color: var(--bad); }
+#linkhint { color: var(--muted); font-size: 12px; }
+[hidden] { display: none !important; }

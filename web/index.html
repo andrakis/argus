@@ -17,7 +17,12 @@
 <main>
   <div id="login" hidden>
     <h2>Log in</h2>
-    <p>Run <code>argus login-link</code> on a machine with the Argus command line, and open the link it prints.</p>
+    <form id="pwform" method="post" action="/login" hidden>
+      <input type="password" name="password" id="password" autocomplete="current-password" aria-label="Password" placeholder="Password" required>
+      <button>Log in</button>
+      <p id="loginmsg" class="outside-use"></p>
+    </form>
+    <p id="linkhint">Or run <code>argus login-link</code> on a machine with the Argus command line, and open the link it prints.</p>
   </div>
   <div id="dberr" class="banner" hidden></div>
   <section id="hosts-section">

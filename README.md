@@ -31,7 +31,7 @@ argus run [--needs chrome-9222] [--remote-ok] [--host H] [--no-slot] -- CMD...
 argus hold chrome-9222 --for 30m     # take a resource by hand; argus release ID
 argus status                         # machines, resources, running and waiting jobs
 argus cancel ID | move ID HOST | drain HOST | pause HOST | resume HOST
-argus login-link                     # a one-time link that logs a browser in to the page
+argus login-link                     # a one-time link that logs a browser in (or set a password)
 ```
 
 `argus help` has the options. How jobs are placed, and why, is in [docs/plan.md](docs/plan.md).

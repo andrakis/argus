@@ -187,8 +187,10 @@ database.
   tokens live in `~/.config/argus/` on each machine. The repository has `config.example.json` with
   made-up names (`builder`, `vm`, `laptop`).
 - Every API call needs a token (`Authorization: Bearer ...`) or the page's login cookie, except
-  `/api/health`. Tokens are stored hashed. The login cookie comes from a one-time link
-  (`argus login-link`), as in other self-hosted tools; it is `HttpOnly`, and `Secure` over HTTPS.
+  `/api/health`. Tokens are stored hashed. The login cookie comes from the page's password
+  (`ARGUS_PASSWORD_HASH`, an scrypt hash, or `ARGUS_PASSWORD` in `server.env`, as code-server
+  does it; five wrong guesses from one address, or thirty from all, wait 15 minutes) or from a
+  one-time link (`argus login-link`); it is `HttpOnly`, `SameSite=Strict`, and `Secure` over HTTPS.
 - `argusd` listens on the LAN port the agents use; the page is meant to be reached through a reverse
   proxy with HTTPS under your own domain.
 - The job's environment goes to the host that runs it (as with `c4-lock`), over ssh, never through

@@ -1,15 +1,28 @@
-// argusd: the coordinator. Reads ~/.config/argus/config.json (ARGUS_CONFIG) and
-// the database settings from the environment (ARGUS_DATABASE_URL, or PGHOST,
-// PGDATABASE, ... ; the systemd unit reads them from ~/.config/argus/server.env).
+// argusd: the coordinator. Reads ~/.config/argus/config.json (ARGUS_CONFIG), and
+// from ~/.config/argus/server.env or the environment: the database
+// (ARGUS_DATABASE_URL, or PGHOST, PGDATABASE, ...) and the page's password
+// (ARGUS_PASSWORD_HASH or ARGUS_PASSWORD).
 import path from 'node:path';
 import { CONFIG_DIR, readJson, readEnvFile } from '../lib/util.mjs';
 import { openDatabase, migrate, Store } from './store.mjs';
 import { Coordinator } from './coord.mjs';
-import { makeServer } from './app.mjs';
+import { makeServer, parsePasswordHash } from './app.mjs';
 
 const env = { ...readEnvFile(path.join(CONFIG_DIR, 'server.env')), ...process.env };
 for (const k of ['ARGUS_DATABASE_URL', 'PGHOST', 'PGPORT', 'PGDATABASE', 'PGUSER']) if (env[k] && !process.env[k]) process.env[k] = env[k];
 const config = readJson(env.ARGUS_CONFIG || path.join(CONFIG_DIR, 'config.json'));
+
+// the page's password: ARGUS_PASSWORD_HASH (from `argusd admin hash-password`), or
+// ARGUS_PASSWORD as it is; neither, and the page takes login links only
+let password = null;
+if (env.ARGUS_PASSWORD_HASH) {
+  const hash = parsePasswordHash(env.ARGUS_PASSWORD_HASH);
+  if (!hash) { console.error('argusd: ARGUS_PASSWORD_HASH is not a hash from `argusd admin hash-password`'); process.exit(78); }
+  if (env.ARGUS_PASSWORD) console.warn('argusd: both ARGUS_PASSWORD_HASH and ARGUS_PASSWORD are set; using the hash');
+  password = { hash };
+} else if (env.ARGUS_PASSWORD) {
+  password = { plain: env.ARGUS_PASSWORD };
+}
 
 const db = await openDatabase(env);
 await migrate(db);
@@ -17,11 +30,11 @@ const store = new Store(db);
 const coord = new Coordinator({ config, store });
 await coord.init();
 
-const server = makeServer({ coord, store, publicUrl: config.publicUrl || null });
+const server = makeServer({ coord, store, publicUrl: config.publicUrl || null, password });
 const listen = config.listen || {};
 server.listen(Number(env.ARGUS_PORT || listen.port || 3040), env.ARGUS_HOST || listen.host || '127.0.0.1', () => {
   const a = server.address();
-  console.log(`argusd: listening on ${a.address}:${a.port}, ${coord.config.hosts.length} host(s), ${coord.config.resources.length} resource(s)`);
+  console.log(`argusd: listening on ${a.address}:${a.port}, ${coord.config.hosts.length} host(s), ${coord.config.resources.length} resource(s); the page's login: ${password ? 'a password, or a link' : 'a link only'}`);
 });
 
 const tick = setInterval(() => { try { coord.tick(); } catch (e) { console.error('argusd: tick:', e); } }, 2000);

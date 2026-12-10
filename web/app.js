@@ -34,7 +34,23 @@ async function api(method, path, body) {
 }
 const act = (method, path, body) => api(method, path, body || {}).then(refresh).catch(e => alert(e.message));
 
-function showLogin() { $('#login').hidden = false; for (const s of document.querySelectorAll('section')) s.hidden = true; $('#logout').hidden = true; }
+const LOGIN_MSG = {
+  wrong: 'That password is not right.',
+  wait: 'Too many wrong passwords: try again in 15 minutes.',
+  off: 'This Argus has no password set: use a login link.',
+};
+async function showLogin() {
+  if (!$('#login').hidden) return;
+  $('#login').hidden = false;
+  for (const s of document.querySelectorAll('section')) s.hidden = true;
+  $('#logout').hidden = true;
+  const { password } = await fetch('/api/login').then(r => r.json()).catch(() => ({}));
+  $('#pwform').hidden = !password;
+  if (!password) $('#linkhint').textContent = $('#linkhint').textContent.replace(/^Or run/, 'Run');
+  const why = new URLSearchParams(location.search).get('login');
+  $('#loginmsg').textContent = LOGIN_MSG[why] || '';
+  if (password) $('#password').focus();
+}
 
 function cmdCell(j) {
   const text = j.kind === 'hold' ? `hold ${j.needs.join(', ')}` : (j.argv || []).join(' ');

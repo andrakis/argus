@@ -39,6 +39,7 @@ not change what runs.
    ```
 
    (or `ARGUS_DATABASE_URL=postgres://...` for any other server). The schema is made at start.
+   The page's password goes in this file too (see [The page](#the-page)).
 
 2. `~/.config/argus/config.json`, from [config.example.json](../config.example.json):
 
@@ -123,6 +124,7 @@ server {
     location / {
         proxy_pass http://127.0.0.1:3040;
         proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
         proxy_read_timeout 60s;
@@ -130,8 +132,26 @@ server {
 }
 ```
 
-and set `publicUrl` to match. To log in: `argus login-link` (on any machine with a token) prints a
-link that works once, for 15 minutes; the browser that opens it stays logged in for 30 days.
+and set `publicUrl` to match. Behind Cloudflare, `argusd` takes the visitor's address from
+`CF-Connecting-IP` (or else `X-Real-IP`) when the request comes from the proxy on the same machine.
+
+To log in, either:
+
+- **A password.** Make its hash and put the line it prints in `~/.config/argus/server.env`, then
+  restart `argusd`:
+
+  ```
+  ~/opt/argus/bin/argusd admin hash-password     # asks twice; prints ARGUS_PASSWORD_HASH=scrypt:...
+  systemctl --user restart argusd
+  ```
+
+  (`ARGUS_PASSWORD=...` there works too, kept as it is; the hash wins if both are set.) The page
+  then asks for it. Five wrong passwords from one address, or thirty from everyone, make the next
+  tries wait 15 minutes; `journalctl --user -u argusd` lists them.
+- **A link.** `argus login-link` (on any machine with a token) prints a link that works once, for
+  15 minutes.
+
+Either way the browser stays logged in for 30 days, or until **Log out**.
 
 ## Where AI sessions run
 

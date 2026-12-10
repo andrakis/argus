@@ -11,13 +11,14 @@ import { fileURLToPath } from 'node:url';
 import { PGlite } from '@electric-sql/pglite';
 import { migrate, Store } from '../server/store.mjs';
 import { Coordinator } from '../server/coord.mjs';
-import { makeServer, Auth } from '../server/app.mjs';
+import { makeServer, Auth, hashPassword } from '../server/app.mjs';
 import { sha256, sleep, fillPattern } from '../lib/util.mjs';
 import { session } from '../lib/procs.mjs';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'argus-test-'));
 const TOKEN = 'arg_test_token';
+const PASSWORD = 'correct horse';
 let db, store, coord, server, url, ticker, reporter;
 
 function config() {
@@ -49,7 +50,7 @@ exec sh -c "$1"
   store = new Store(db);
   coord = new Coordinator({ config: config(), store });
   await coord.init();
-  server = makeServer({ coord, store, auth: new Auth(store) });
+  server = makeServer({ coord, store, auth: new Auth(store), password: { hash: await hashPassword(PASSWORD) }, failDelayMs: 10 });
   await new Promise(r => server.listen(0, '127.0.0.1', r));
   url = `http://127.0.0.1:${server.address().port}`;
   ticker = setInterval(() => coord.tick(), 200);
@@ -254,4 +255,38 @@ test('a restarted coordinator carries on with its live jobs', async () => {
   assert.equal(again.hosts.get('main').state, 'drain');
   coord.cancel(j.id, 'test');
   coord.setHostState('main', 'active', 'test');
+});
+
+// the page's password: a form post, a cookie, and a limit on wrong guesses
+const login = (password, from) => fetch(`${url}/login`, {
+  method: 'POST', redirect: 'manual',
+  headers: { 'content-type': 'application/x-www-form-urlencoded', ...(from ? { 'cf-connecting-ip': from } : {}) },
+  body: new URLSearchParams({ password }),
+});
+
+test('the page logs in with its password, and gives a cookie that reads the state', async () => {
+  assert.deepEqual(await (await fetch(`${url}/api/login`)).json(), { password: true });
+  assert.equal((await fetch(`${url}/api/state`)).status, 401);
+  const bad = await login('wrong horse', '198.51.100.1');
+  assert.equal(bad.status, 303);
+  assert.equal(bad.headers.get('location'), '/?login=wrong');
+  assert.equal(bad.headers.get('set-cookie'), null);
+  const ok = await login(PASSWORD, '198.51.100.1');
+  assert.equal(ok.status, 303);
+  assert.equal(ok.headers.get('location'), '/');
+  const cookie = /argus_session=[^;]+/.exec(ok.headers.get('set-cookie'))?.[0];
+  assert.ok(cookie, 'a session cookie');
+  assert.match(ok.headers.get('set-cookie'), /HttpOnly; SameSite=Strict/);
+  const st = await fetch(`${url}/api/state`, { headers: { cookie } });
+  assert.equal(st.status, 200);
+  assert.ok(Array.isArray((await st.json()).hosts));
+});
+
+test('five wrong passwords from one address shut it out, even with the right one; others are not', async () => {
+  for (let i = 0; i < 4; i++) assert.equal((await login(`guess ${i}`, '203.0.113.9')).headers.get('location'), '/?login=wrong');
+  assert.equal((await login('guess 4', '203.0.113.9')).headers.get('location'), '/?login=wait');
+  const shut = await login(PASSWORD, '203.0.113.9');
+  assert.equal(shut.headers.get('location'), '/?login=wait');
+  assert.equal(shut.headers.get('set-cookie'), null);
+  assert.equal((await login(PASSWORD, '203.0.113.10')).headers.get('location'), '/');
 });
