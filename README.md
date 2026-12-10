@@ -21,8 +21,8 @@ argus: j412 slot 1 on builder, /home/me/src/game, 03:12:09 UTC, processors 4-6, 
 $ echo $?            # the job's exit status
 ```
 
-It is small: a coordinator (`argusd`, Node, keeping its records in SQLite, a JSON file or
-Postgres), an agent on each machine (Node, no dependencies), a command line, and a page. Jobs are run by `argus run` itself, on its own
+It is small: a coordinator (`argusd`, Node, keeping its records in SQLite, a JSON file,
+Postgres, MySQL/MariaDB or Redis), an agent on each machine (Node, no dependencies), a command line, and a page. Jobs are run by `argus run` itself, on its own
 machine or over ssh on another that shares the project folders, so their output, exit status and
 Ctrl+C behave as if run directly.
 
@@ -51,6 +51,7 @@ argus login-link                     # a one-time link that logs a browser in (o
 ```
 pnpm install
 pnpm test        # the placer's rules, every store, and the whole thing end to end (no database server needed)
+ARGUS_TEST_MYSQL=mysql://root:pw@127.0.0.1:3306 ARGUS_TEST_REDIS=redis://127.0.0.1:6379 pnpm test   # and those too
 node tools/demo.mjs   # the page with made-up machines and jobs, at http://127.0.0.1:3041/
 ```
 

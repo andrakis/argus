@@ -4,8 +4,12 @@
   "description": "Run heavy jobs on a few home machines where and when there is room for them",
   "type": "module",
   "private": true,
-  "bin": { "argus": "bin/argus" },
-  "engines": { "node": ">=22.13" },
+  "bin": {
+    "argus": "bin/argus"
+  },
+  "engines": {
+    "node": ">=22.13"
+  },
   "scripts": {
     "start": "node server/main.mjs",
     "test": "node --test --test-concurrency=1 test/*.test.mjs"
@@ -15,5 +19,9 @@
   },
   "devDependencies": {
     "@electric-sql/pglite": "^0.3.0"
+  },
+  "optionalDependencies": {
+    "mysql2": "^3.26.4",
+    "redis": "^6.4.0"
   }
 }

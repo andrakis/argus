@@ -25,7 +25,7 @@ for (const kind of KINDS) {
   describe(`the ${kind} store`, () => {
     let dir, s;
     before(async () => { dir = fs.mkdtempSync(path.join(os.tmpdir(), `argus-store-${kind}-`)); s = await makeStore(kind, dir); });
-    after(async () => { await s.idle(); await s.close(); fs.rmSync(dir, { recursive: true, force: true }); });
+    after(async () => { await s.idle(); await s.dropTestData?.(); await s.close(); fs.rmSync(dir, { recursive: true, force: true }); });
 
     test('an empty store loads as nothing', async () => {
       assert.deepEqual(await s.load(), { jobs: [], recent: [], hosts: [], events: [], seq: 0 });
@@ -153,9 +153,7 @@ test('the store from the settings: ARGUS_STORE, then the old Postgres settings, 
   assert.equal(storeSpec({ XDG_STATE_HOME: '/st' }), 'sqlite:/st/argus/argus.db');
 });
 
-test('a store that is not there yet, or not one, says so', async () => {
-  await assert.rejects(openStore('redis://localhost'), /Redis is not supported yet/);
-  await assert.rejects(openStore('mysql://u@h/db'), /MySQL is not supported yet/);
+test('a store that is not one says so', async () => {
   await assert.rejects(openStore('nonsense'), /KIND:WHERE/);
   await assert.rejects(openStore('cassandra://x'), /no store called/);
 });

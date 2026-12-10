@@ -5,6 +5,9 @@
 //   json:PATH                   a JSON text file
 //   postgres://USER@HOST/DB     Postgres; postgresql:// too
 //   postgres:                   Postgres from the PG* settings (PGHOST, PGDATABASE, ...)
+//   mysql://USER:PASS@HOST/DB   MySQL or MariaDB (mariadb:// too); needs the mysql2 package
+//   redis://HOST:PORT/DB        Redis or Valkey (rediss:// for TLS; ?prefix=argus: for the
+//                               keys); needs the redis package
 //
 // Without ARGUS_STORE, an older setup's ARGUS_DATABASE_URL, or PGHOST or
 // PGDATABASE, still means Postgres.
@@ -22,12 +25,10 @@ export function storeSpec(env = process.env) {
   return `sqlite:${path.join(defaultStateDir(env), 'argus.db')}`;
 }
 
-const LATER = { mysql: 'MySQL', mariadb: 'MariaDB', redis: 'Redis' };
-
 // the store a spec names, opened but not yet init()ed
 export async function openStore(spec) {
   const m = /^([a-z][a-z0-9+.-]*):(.*)$/is.exec(spec || '');
-  if (!m) throw new Error(`ARGUS_STORE: "${spec}" is not KIND:WHERE (sqlite:PATH, json:PATH, postgres://...)`);
+  if (!m) throw new Error(`ARGUS_STORE: "${spec}" is not KIND:WHERE (sqlite:PATH, json:PATH, postgres://..., mysql://..., redis://...)`);
   const kind = m[1].toLowerCase();
   const rest = m[2];
   switch (kind) {
@@ -45,8 +46,15 @@ export async function openStore(spec) {
       const { openPostgres } = await import('./postgres.mjs');
       return openPostgres(rest.startsWith('//') ? spec : null);
     }
+    case 'mysql': case 'mariadb': {
+      const { openMysql } = await import('./mysql.mjs');
+      return openMysql(spec);
+    }
+    case 'redis': case 'rediss': case 'valkey': {
+      const { openRedis } = await import('./redis.mjs');
+      return openRedis(spec.replace(/^valkey:/, 'redis:'));
+    }
     default:
-      if (LATER[kind]) throw new Error(`ARGUS_STORE: ${LATER[kind]} is not supported yet (sqlite:, json: and postgres: are)`);
-      throw new Error(`ARGUS_STORE: no store called "${kind}" (sqlite:, json:, postgres:)`);
+      throw new Error(`ARGUS_STORE: no store called "${kind}" (sqlite:, json:, postgres:, mysql:, redis:)`);
   }
 }

@@ -33,6 +33,8 @@ not change what runs.
    | `sqlite:~/.local/state/argus/argus.db` | the default: one file, Node's own SQLite |
    | `json:~/.local/state/argus/argus.jsonl` | a JSON text file you can read; for small setups (it keeps the last 2000 ended jobs) |
    | `postgres://user@host/argus` | Postgres; `postgres:` alone takes `PGHOST`, `PGDATABASE`, ... |
+   | `mysql://user:pw@host/argus` | MySQL or MariaDB (`mariadb://` too). MySQL 8 over plain TCP also needs `?ssl=true` (or `?ssl=insecure` for a self-signed certificate) or `?allowPublicKeyRetrieval=true`; `?socket=PATH` for a local socket |
+   | `redis://host:6379/0` | Redis or Valkey (`rediss://` for TLS; `?prefix=argus:` for its keys). Set Redis to save to disk (RDB or AOF), or a restart of Redis loses the record |
 
    For Postgres on the same machine, the simplest is a role for your own account over the local
    socket with peer authentication, so there is no password to keep:
@@ -44,7 +46,8 @@ not change what runs.
 
    and in `server.env`: `PGHOST=/var/run/postgresql` and `PGDATABASE=argus` (those two alone also
    mean Postgres, as does `ARGUS_DATABASE_URL`). Every store makes its schema at start;
-   `argusd admin store` says which one is in use. MySQL/MariaDB and Redis are planned. The page's
+   `argusd admin store` says which one is in use. The MySQL and Redis drivers (`mysql2`, `redis`)
+   are optional packages that `pnpm install` brings; the other stores need nothing. The page's
    password goes in this file too (see [The page](#the-page)).
 
 2. `~/.config/argus/config.json`, from [config.example.json](../config.example.json):

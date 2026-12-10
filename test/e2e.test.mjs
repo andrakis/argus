@@ -71,6 +71,7 @@ after(async () => {
   server.closeAllConnections?.();
   await new Promise(r => server.close(r));
   await store.idle();
+  await store.dropTestData?.();
   await store.close();
   fs.rmSync(TMP, { recursive: true, force: true });
 });

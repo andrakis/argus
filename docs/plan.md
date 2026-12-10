@@ -163,7 +163,7 @@ It is installed with an atomic `mv`, because a running shell script reads its fi
 A store behind a small interface (`server/stores/`): SQLite by default (Node's own `node:sqlite`,
 no server, no package), a JSON text file, or Postgres; chosen by `ARGUS_STORE` in
 `~/.config/argus/server.env` (never in the repository). One test suite runs against all of them.
-MySQL/MariaDB and Redis are next (their drivers loaded only when chosen). Placing jobs works from memory: the queue and the leases are small and change every few seconds.
+MySQL/MariaDB and Redis too, their drivers loaded only when chosen. Placing jobs works from memory: the queue and the leases are small and change every few seconds.
 Every change is written through to the store, and a restarted `argusd` reloads the waiting and
 running jobs from it. Tables (SQL stores; the JSON file keeps the same records as lines):
 
