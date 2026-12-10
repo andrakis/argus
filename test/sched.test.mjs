@@ -154,3 +154,13 @@ test('a job needing a resource that does not answer waits, and says why; a hold 
   assert.match(r.reasons.get(run.id), /chrome does not answer: nothing is listening/);
   assert.deepEqual(r.grants.map(g => g.id), [hold.id]);
 });
+
+test('a host with tags takes only jobs carrying one of them', () => {
+  const full = [0, 1, 2].map(i => job({ state: 'running', host: 'main', slotIndex: i, dir: `/src/r${i}` }));
+  const plain = job({ dir: '/src/plain', remoteOk: true });
+  const tagged = job({ dir: '/src/tagged', remoteOk: true, tags: ['far'] });
+  const sent = job({ dir: '/src/sent', remoteOk: true, onlyHost: 'far' });
+  const r = place({ hosts: [main(), host('far', { tags: ['far', 'ok'] })], resources: [], jobs: [...full, plain, tagged, sent] });
+  assert.deepEqual(r.grants.map(g => [g.id, g.host]), [[tagged.id, 'far']]);
+  assert.match(r.reasons.get(sent.id), /far takes only jobs tagged far or ok/);
+});

@@ -22,12 +22,16 @@ deny() { echo "argus-ssh-gate: refused: $1" >&2; logger -t argus-ssh-gate "refus
 
 case "$cmd" in
   '') deny 'no command (no shells here)' ;;
-  *'
-'*) deny 'more than one line' ;;
 esac
+# a job's own arguments may hold newlines (a script for sh -c); nothing else may
+oneline() {
+  case "$cmd" in *'
+'*) deny 'more than one line' ;; esac
+}
 
 case "$cmd" in
   "rsync --server "*)
+    oneline
     case "$cmd" in *" --sender"*) deny 'rsync sending files back' ;; esac
     dest=${cmd##* }
     case "$dest" in
@@ -42,6 +46,7 @@ case "$cmd" in
   "exec $runner "*|"exec \$HOME/opt/argus/bin/argus-remote-run "*|"exec ~/opt/argus/bin/argus-remote-run "*)
     exec sh -c "$cmd" ;;
   'p=$(cat /tmp/argus-run/'*)
+    oneline
     id=${cmd#'p=$(cat /tmp/argus-run/'}
     id=${id%%.pgid*}
     case "$id" in ''|*[!A-Za-z0-9_.-]*) deny 'a bad job id' ;; esac

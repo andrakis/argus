@@ -95,7 +95,8 @@ function hostCard(hst, s) {
     h('div', { class: 'row' }, h('b', {}, 'Load'), h('span', {}, hst.load ? hst.load.join('  ') : '?'),
       hst.disk ? h('span', {}, ` · disk ${gb(hst.disk.free)} GB free`) : null,
       hst.mountsOk === false ? h('span', { class: 'outside-use' }, ' · shares not mounted') : null),
-    tops.length ? h('div', { class: 'top' }, tops.map(p => {
+    // always four lines tall, so the buttons below stay where they are as jobs come and go
+    h('div', { class: 'top' }, tops.length ? tops.map(p => {
       const j = p.job && s.jobs.find(x => x.id === p.job);
       const jobCmd = j ? (j.label || (j.argv || []).join(' ')) : '';
       // an older agent sends no short name: the program's own name, at least
@@ -103,7 +104,7 @@ function hostCard(hst, s) {
       return h('div', { class: p.job ? '' : 'o', title: [jobCmd && `${p.job}: ${jobCmd}`, p.cmd, p.cwd].filter(Boolean).join('\n') },
         `${p.cpu.toFixed(1)}  ${p.job ? p.job : 'outside'}  `, h('b', {}, short),
         jobCmd && jobCmd !== short ? h('span', { class: 'jobcmd' }, `  ${j.project ? `[${j.project}] ` : ''}${jobCmd}`) : null);
-    })) : null,
+    }) : h('div', { class: 'idle' }, 'nothing busy')),
     h('div', { class: 'actions' },
       hst.state !== 'active' ? h('button', { onclick: () => act('POST', `/api/hosts/${hst.name}/state`, { state: 'active' }) }, 'Resume') : null,
       hst.state === 'active' ? h('button', { onclick: () => act('POST', `/api/hosts/${hst.name}/state`, { state: 'drain' }), title: 'take no new jobs; running ones finish' }, 'Drain') : null,

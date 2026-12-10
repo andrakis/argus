@@ -43,7 +43,12 @@ test('a job goes to the runner; other commands do not run', () => {
   refused('bash');
   refused('cat .ssh/authorized_keys');
   refused('exec /bin/sh -c id');
-  refused('exec $HOME/opt/argus/bin/argus-remote-run j1\nid', /more than one line/);
+  // a job's script may span lines; it still goes only to the runner
+  const multi = gate("exec $HOME/opt/argus/bin/argus-remote-run 'j2' 0 0 'argus-jobs/src' 0 'sh' '-c' 'echo a\necho b'");
+  assert.equal(multi.status, 0, multi.stderr);
+  assert.match(multi.stdout, /^runner j2 0 0 argus-jobs\/src 0 sh -c echo a\necho b\n$/);
+  refused('rsync --server -rlptz . argus-jobs/x/\nid', /more than one line/);
+  refused('p=$(cat /tmp/argus-run/j7.pgid 2>/dev/null) && kill -STOP -- -$p\nid', /more than one line/);
 });
 
 test('stop, continue and list a job, by its id only', () => {

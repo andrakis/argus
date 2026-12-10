@@ -76,3 +76,8 @@ code { background: var(--line); padding: 1px 5px; border-radius: 4px; }
 .pill.slow { background: color-mix(in srgb, var(--warn) 20%, transparent); color: var(--warn); }
 .row.model { margin-top: -2px; font-size: 12px; }
 .row.model span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* a card's buttons stay at its foot: the card a column, the process list a fixed four lines */
+.card { display: flex; flex-direction: column; }
+.card .top { height: 5.8em; overflow: hidden; }
+.card .top .idle { opacity: .6; }
+.card .actions { margin-top: auto; padding-top: 8px; }

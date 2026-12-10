@@ -59,7 +59,8 @@ not change what runs.
      under one of them), and `slow`: what a worker is slow at, `["network"]` (on Wi-Fi, say, or
      mounting the folders over a slow link) and/or `["cpu"]`. A job marked `argus run --heavy
      network` (or `cpu`) does not go to a worker slow at it, unless sent there by name.
-     `projects` limits a worker to jobs of those projects; `copy` makes it a copy worker (see
+     `projects` limits a worker to jobs of those projects, and `tags` to jobs run with one of those
+     tags (`argus run --tag far`: say which jobs are known to work there); `copy` makes it a copy worker (see
      [A worker over the internet](#a-worker-over-the-internet)).
    - `resources`: `name`, `capacity` (default 1), `host` (jobs that need it run there), `port` (a
      TCP port on that host: connections to it from outside a job that holds it mark it busy),

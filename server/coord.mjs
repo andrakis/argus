@@ -51,6 +51,7 @@ export function normalizeConfig(c) {
     slow: kinds(h.slow, `host ${h.name}: slow`),
     copy: copyConfig(h),
     projects: h.projects ? [].concat(h.projects).map(String) : null,
+    tags: h.tags ? [].concat(h.tags).map(String) : null,
   }));
   if (!hosts.some(h => h.main) && hosts.length) hosts[0].main = true;
   return {
@@ -140,6 +141,7 @@ export class Coordinator {
       remoteOk: !!spec.remoteOk, onlyHost: spec.onlyHost || null, movedTo: null,
       heavy: kind === 'hold' ? [] : kinds(spec.heavy, 'heavy'),
       gitTop: kind === 'hold' ? null : (spec.gitTop ? String(spec.gitTop) : null),
+      tags: [...new Set([].concat(spec.tags || []).map(String).filter(t => /^[\w.:-]{1,40}$/.test(t)))],
       envPass: kind === 'hold' ? [] : [].concat(spec.envPass || []).map(String).filter(n => /^[A-Za-z_][A-Za-z0-9_]*$/.test(n)),
       folderLock: kind === 'hold' ? false : spec.folderLock !== false,
       limit: spec.limit ?? d.limit, report: spec.report ?? d.report,
@@ -176,7 +178,7 @@ export class Coordinator {
     return {
       id: j.id, kind: j.kind, state: j.state, version: j.version,
       project: j.project, label: j.label, dir: j.dir, argv: j.argv, needs: j.needs,
-      cores: j.cores, slot: j.slot, remoteOk: j.remoteOk, onlyHost: j.onlyHost, movedTo: j.movedTo, heavy: j.heavy || [],
+      cores: j.cores, slot: j.slot, remoteOk: j.remoteOk, onlyHost: j.onlyHost, movedTo: j.movedTo, heavy: j.heavy || [], tags: j.tags || [],
       host: j.host, slotIndex: j.slotIndex, main: h ? !!h.main : null,
       ssh: h && !h.main ? h.ssh : null, runner: h && !h.main ? h.runner : null, nice: h ? h.nice : null,
       copy: h && h.copy && j.gitTop ? copyPaths(h, j) : null, gitTop: j.gitTop || null,
@@ -410,7 +412,7 @@ export class Coordinator {
       const fresh = !!h.report && t - h.reportAt <= FRESH_MS;
       return {
         name: hc.name, main: hc.main, slots: hc.slots, cores: hc.cores, shares: hc.shares,
-        overcommit: hc.overcommit, state: h.state, fresh, slow: hc.slow, copy: !!hc.copy, projects: hc.projects,
+        overcommit: hc.overcommit, state: h.state, fresh, slow: hc.slow, copy: !!hc.copy, projects: hc.projects, tags: hc.tags,
         cpus: fresh ? h.report.cpus : null, busy: fresh ? h.report.busy : null,
         mountsOk: fresh ? h.report.mountsOk !== false : null,
         heldSlots: this.heldSlots.get(hc.name) || [], blockedSlots: [...h.blocked.keys()],
