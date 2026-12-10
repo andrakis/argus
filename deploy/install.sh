@@ -37,6 +37,12 @@ units=
 [ "$server" = 1 ] && units="$units argusd"
 [ "$agent" = 1 ] && units="$units argus-agent"
 for u in $units; do cp "$dst/deploy/$u.service" "$HOME/.config/systemd/user/"; done
+# a login through sudo -iu or su has no XDG_RUNTIME_DIR, which systemctl --user
+# needs: the user's own, when systemd keeps one (linger, or a login elsewhere)
+if [ -n "$units" ] && [ -z "${XDG_RUNTIME_DIR:-}" ] && [ -d "/run/user/$(id -u)" ]; then
+  XDG_RUNTIME_DIR="/run/user/$(id -u)"
+  export XDG_RUNTIME_DIR
+fi
 if [ -n "$units" ]; then
   systemctl --user daemon-reload
   # shellcheck disable=SC2086
