@@ -318,6 +318,15 @@ export class Coordinator {
     return { kill: h.kills };
   }
 
+  // what the agent on a resource's host last heard on its port: { up, browser | why },
+  // or null when nobody asks (no port, the port not watched there, or no fresh report)
+  answerOf(r) {
+    if (!r.port || !r.host) return null;
+    const h = this.hosts.get(r.host);
+    if (!h?.report || this.now() - h.reportAt > FRESH_MS) return null;
+    return h.report.cdpUp?.[r.port] || null;
+  }
+
   computeExternal() {
     this.external = new Map();
     for (const r of this.config.resources) {
@@ -407,7 +416,10 @@ export class Coordinator {
         heldSlots: this.heldSlots.get(hc.name) || [], blockedSlots: [...h.blocked.keys()],
       };
     });
-    const resources = this.config.resources.map(r => ({ ...r, external: (this.external.get(r.name) || []).length }));
+    const resources = this.config.resources.map(r => {
+      const a = this.answerOf(r);
+      return { ...r, external: (this.external.get(r.name) || []).length, down: a && !a.up ? a.why : null };
+    });
     const jobs = [...this.jobs.values()].sort((a, b) => a.seq - b.seq);
     return { hosts, resources, jobs, busyFolders: this.busyFolders };
   }
@@ -473,7 +485,7 @@ export class Coordinator {
       }),
       resources: this.config.resources.map(r => ({
         name: r.name, capacity: r.capacity, host: r.host || null, port: r.port || null, quiet: r.quiet, onBusy: r.onBusy,
-        runsOn: r.runsOn || null, about: r.about || null,
+        runsOn: r.runsOn || null, about: r.about || null, answer: this.answerOf(r),
         holders: live.filter(j => j.state !== 'waiting' && j.needs.includes(r.name)).map(j => j.id),
         outside: this.external.get(r.name) || [],
       })),

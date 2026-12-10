@@ -8,7 +8,8 @@
 //            slow[] ('cpu', 'network': what it is slow at), copy (gets the
 //            repository copied, so takes only jobs in one), projects[] (only these, if set) }
 // resources: { name, capacity, host (jobs needing it run there), quiet[] (hosts
-//            it keeps quiet), onBusy: 'wait'|'pause', external (users outside Argus) }
+//            it keeps quiet), onBusy: 'wait'|'pause', external (users outside Argus),
+//            down (why it does not answer, if it does not) }
 // jobs:      the unfinished ones, oldest first: { id, state:
 //            'waiting'|'granted'|'running', host, slotIndex, needs[], cores,
 //            slot (takes a slot), remoteOk, onlyHost, movedTo, dir, folderLock,
@@ -73,6 +74,12 @@ export function place({ hosts, resources, jobs, busyFolders = [] }) {
     if (j.folderLock && folders.has(j.dir)) { reasons.set(j.id, 'another job is running in this folder'); continue; }
     const unknown = needs.filter(n => !R.has(n));
     if (unknown.length) { reasons.set(j.id, `no such resource: ${unknown.join(', ')}`); continue; }
+    // a browser that does not answer would only fail the job: it waits (a hold, by hand, may go)
+    const dead = j.kind === 'hold' ? [] : needs.filter(n => R.get(n).down);
+    if (dead.length) {
+      reasons.set(j.id, dead.map(n => `${n} does not answer: ${R.get(n).down}`).join('; '));
+      continue;
+    }
     const full = needs.filter(n => busy(R.get(n)));
     if (full.length) {
       reasons.set(j.id, full.map(n => R.get(n).external && !R.get(n).used

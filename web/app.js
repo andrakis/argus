@@ -126,11 +126,14 @@ function render(s) {
     h('td', { title: r.about || '' }, r.name, r.about ? h('div', { class: 'dir' }, r.about) : null),
     h('td', {}, r.runsOn || '–'),
     h('td', {}, r.host ? `${r.host}${r.port ? `:${r.port}` : ''}` : 'any'),
+    h('td', {}, !r.answer ? h('span', { class: 'dir', title: r.port ? `add ${r.port} to cdpPorts in ${r.host}'s client.json to have it asked` : 'no port to ask' }, '–')
+      : r.answer.up ? h('span', { class: 'st-done', title: 'its /json/version answered' }, `yes, ${r.answer.browser}`)
+        : h('span', { class: 'st-failed' }, `no: ${r.answer.why}`)),
     h('td', {}, r.quiet.length ? `${r.quiet.join(', ')} (${r.onBusy})` : '–'),
     h('td', {},
       r.holders.map(id => { const j = s.jobs.find(x => x.id === id); return h('div', {}, `held by ${id}${j?.startedAt ? ` for ${age((s.now - j.startedAt) / 1000)}` : ''}${j?.expiresAt ? ` until ${clock(j.expiresAt)}` : ''}`, j?.kind === 'hold' ? h('button', { onclick: () => act('POST', `/api/jobs/${id}/release`) }, 'Release') : null); }),
       r.outside.map(u => h('div', { class: 'outside-use', title: u.cmd }, `in use outside Argus: pid ${u.pid} ${u.cmd.slice(0, 50)} (${u.cwd})`)),
-      !r.holders.length && !r.outside.length ? 'free' : null))) : [h('tr', {}, h('td', { colspan: 5, class: 'empty' }, 'none configured'))]));
+      !r.holders.length && !r.outside.length ? 'free' : null))) : [h('tr', {}, h('td', { colspan: 6, class: 'empty' }, 'none configured'))]));
 
   $('#nrun').textContent = running.length;
   $('#running tbody').replaceChildren(...(running.length ? running.map(j => h('tr', {},

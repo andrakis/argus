@@ -145,3 +145,12 @@ test('the main host is never too slow for a job', () => {
   const r = place({ hosts: [main({ slow: ['network'] })], resources: [], jobs: [io] });
   assert.deepEqual(r.grants.map(g => g.host), ['main']);
 });
+
+test('a job needing a resource that does not answer waits, and says why; a hold by hand may still take it', () => {
+  const res = [{ name: 'chrome', host: 'main', capacity: 1, down: 'nothing is listening (is its tunnel up?)' }];
+  const run = job({ dir: '/src/e2e', needs: ['chrome'] });
+  const hold = job({ kind: 'hold', slot: false, needs: ['chrome'], dir: null, folderLock: false });
+  const r = place({ hosts: [main()], resources: res, jobs: [run, hold] });
+  assert.match(r.reasons.get(run.id), /chrome does not answer: nothing is listening/);
+  assert.deepEqual(r.grants.map(g => g.id), [hold.id]);
+});
