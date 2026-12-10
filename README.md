@@ -34,9 +34,72 @@ argus hold chrome-9222 --for 30m     # take a resource by hand; argus release ID
 argus status                         # machines, resources, running and waiting jobs
 argus cancel ID | move ID HOST | drain HOST | pause HOST | resume HOST
 argus login-link                     # a one-time link that logs a browser in (or set a password)
+argus reload                         # the coordinator reads its settings again
 ```
 
 `argus help` has the options. How jobs are placed, and why, is in [docs/plan.md](docs/plan.md).
+
+## Settings
+
+On the coordinator's machine, `~/.config/argus/config.json` says which machines and resources
+there are. A small example (the names are made up; every field is in
+[docs/setup.md](docs/setup.md)):
+
+```json
+{
+  "listen": { "host": "0.0.0.0", "port": 3040 },
+  "publicUrl": "https://argus.example.org",
+  "hosts": [
+    { "name": "builder", "main": true, "slots": 3, "cores": 3 },
+    { "name": "vm", "ssh": "me@vm.example.lan", "slots": 2, "cores": 3, "shares": ["~/src"] },
+    { "name": "laptop", "ssh": "laptop", "slots": 2, "cores": 2, "shares": ["~/src"], "slow": ["network"] },
+    { "name": "far", "ssh": "far", "copy": true, "shares": ["~/src"], "slots": 1, "cores": 2,
+      "slow": ["network"], "projects": ["engine"], "tags": ["far"] }
+  ],
+  "resources": [
+    { "name": "chrome-9222", "port": 9222, "host": "builder", "runsOn": "laptop",
+      "about": "the laptop's Chrome, its CDP port tunnelled to the builder", "quiet": ["laptop"] },
+    { "name": "gpu", "host": "builder" }
+  ]
+}
+```
+
+- **builder** runs the coordinator, and its jobs run there first.
+- **vm** mounts `~/src` at the same path, so jobs started from under it may go there (`--remote-ok`).
+- **laptop** is on Wi-Fi: jobs marked `--heavy network` skip it.
+- **far** is a machine elsewhere. It gets a copy of the job's git-tracked files before each job, and
+  takes only the `engine` project's jobs tagged `far`.
+- **chrome-9222** is a browser that tests drive. One job at a time has it, the laptop takes no new
+  jobs while it is in use, and the page shows whether it answers.
+
+`~/.config/argus/server.env` chooses where Argus keeps its record (jobs, events, logins):
+
+| Store | `ARGUS_STORE=` | Needs |
+|---|---|---|
+| SQLite (the default) | `sqlite:~/.local/state/argus/argus.db` | nothing: Node's own SQLite |
+| A JSON text file | `json:~/.local/state/argus/argus.jsonl` | nothing; for small setups |
+| Postgres | `postgres://user@host/argus`, or `postgres:` with `PGHOST`, `PGDATABASE`, ... | a server |
+| MySQL or MariaDB | `mysql://user:pw@host/argus` (MySQL 8 over TCP: add `?ssl=true` or `?allowPublicKeyRetrieval=true`) | a server; the `mysql2` package |
+| Redis or Valkey | `redis://host:6379/0` (`rediss://` for TLS, `?prefix=argus:`) | a server set to save to disk; the `redis` package |
+
+The same file holds the page's password, as a hash from `argusd admin hash-password`:
+
+```
+ARGUS_STORE=sqlite:~/.local/state/argus/argus.db
+ARGUS_PASSWORD_HASH=scrypt:32768:8:1:...
+```
+
+Each machine with an agent or the command line has `~/.config/argus/client.json`, with a token from
+`argusd admin token NAME`:
+
+```json
+{ "url": "http://builder.example.lan:3040", "token": "arg_...", "agent": { "name": "vm" } }
+```
+
+After editing `config.json` or `server.env`, `argus reload` (or `systemctl --user reload argusd`)
+applies hosts, resources, defaults, the page's address and its password at once. Jobs keep running,
+and a job on a host that was removed runs on to its end. A file with a mistake is refused, and the
+old settings stay. The store and the listening address take effect at the next restart.
 
 ## Documents
 

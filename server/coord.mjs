@@ -103,6 +103,35 @@ export class Coordinator {
 
   hostConfig(name) { return this.config.hosts.find(h => h.name === name); }
 
+  // New settings, taking effect at once. Hosts and resources may be added, changed
+  // or removed; a job running on a host that is gone runs on to its end, and one
+  // waiting for it says why. A bad config throws, and the old one stays.
+  // Returns what changed: { hosts: { added, removed, changed }, resources: {...} }.
+  setConfig(raw, by = 'reload') {
+    const next = normalizeConfig(raw);
+    const diff = (a, b) => {
+      const A = new Map(a.map(x => [x.name, JSON.stringify(x)])), B = new Map(b.map(x => [x.name, JSON.stringify(x)]));
+      return {
+        added: [...B.keys()].filter(n => !A.has(n)),
+        removed: [...A.keys()].filter(n => !B.has(n)),
+        changed: [...B.keys()].filter(n => A.has(n) && A.get(n) !== B.get(n)),
+      };
+    };
+    const d = { hosts: diff(this.config.hosts, next.hosts), resources: diff(this.config.resources, next.resources) };
+    for (const h of next.hosts) {
+      if (!this.hosts.has(h.name)) this.hosts.set(h.name, { state: 'active', report: null, reportAt: 0, blocked: new Map(), kills: [] });
+    }
+    for (const n of d.hosts.removed) {
+      if (![...this.jobs.values()].some(j => j.host === n)) this.hosts.delete(n);
+    }
+    this.config = next;
+    const say = (what, x) => ['added', 'removed', 'changed'].filter(k => x[k].length).map(k => `${what} ${k} ${x[k].join(', ')}`);
+    const parts = [...say('hosts', d.hosts), ...say('resources', d.resources)];
+    this.event({ kind: 'config', text: `settings reloaded by ${by}${parts.length ? `: ${parts.join('; ')}` : ' (no change to hosts or resources)'}` });
+    this.schedule();
+    return d;
+  }
+
   event(e) {
     e = { at: this.now(), ...e };
     this.events.push(e);

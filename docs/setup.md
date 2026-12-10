@@ -123,7 +123,16 @@ not change what runs.
    agent and `argus-remote-run` to `~/opt/argus` there and starts the agent's unit. On the worker,
    `loginctl enable-linger $USER`.
 4. The host in the builder's `config.json` (`ssh`, `slots`, `cores`, `shares`), then
-   `systemctl --user restart argusd`.
+   `argus reload`.
+
+## Changing the settings
+
+`argus reload` (or `systemctl --user reload argusd`, which sends it SIGHUP) reads `config.json` and
+`server.env` again and applies them at once: hosts and resources added, changed or removed,
+defaults, `publicUrl` and the page's password. Running jobs carry on; one on a host that was removed
+runs to its end, and one waiting for it says why. A file with a mistake is refused (`argus reload`
+says why) and the old settings stay. `ARGUS_STORE` and `listen` need `systemctl --user restart
+argusd`; `argus reload` says so when they changed.
 
 A worker whose agent has not reported for 20 s, or whose shares are not mounted, takes no jobs.
 
@@ -210,11 +219,11 @@ and set `publicUrl` to match. Behind Cloudflare, `argusd` takes the visitor's ad
 To log in, either:
 
 - **A password.** Make its hash and put the line it prints in `~/.config/argus/server.env`, then
-  restart `argusd`:
+  reload:
 
   ```
   ~/opt/argus/bin/argusd admin hash-password     # asks twice; prints ARGUS_PASSWORD_HASH=scrypt:...
-  systemctl --user restart argusd
+  argus reload
   ```
 
   (`ARGUS_PASSWORD=...` there works too, kept as it is; the hash wins if both are set.) The page

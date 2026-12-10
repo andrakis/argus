@@ -201,8 +201,9 @@ function secure(req) {
 
 // password: { plain } or { hash } for the page's password login, or null for
 // login links only; failDelayMs slows each wrong password down.
-export function makeServer({ coord, store, auth = new Auth(store), publicUrl = null, password = null, limit = new LoginLimit(), failDelayMs = 500 }) {
-  const usePassword = !!(password && (password.plain || password.hash));
+// reload: an async function (by) -> what changed, for POST /api/reload (argus reload)
+export function makeServer({ coord, store, auth = new Auth(store), publicUrl = null, password = null, limit = new LoginLimit(), failDelayMs = 500, reload = null }) {
+  let usePassword = !!(password && (password.plain || password.hash));
   const routes = [];
   const route = (method, pattern, fn, open = false) => {
     const keys = [];
@@ -240,6 +241,10 @@ export function makeServer({ coord, store, auth = new Auth(store), publicUrl = n
   });
   route('POST', '/api/hosts/:name/report', async (req, p) => coord.report(p.name, await body(req)));
   route('POST', '/api/hosts/:name/state', async (req, p, who) => { const b = await body(req); coord.setHostState(p.name, b.state, b.by || who.name); return { ok: true }; });
+  route('POST', '/api/reload', async (req, p, who) => {
+    if (!reload) throw new HttpError(404, 'this argusd cannot reload its settings');
+    return reload(who.name);
+  });
   route('POST', '/api/login-links', async (req) => ({ url: await auth.loginLink(publicUrl || `${secure(req) ? 'https' : 'http'}://${req.headers.host}`) }));
 
   function view(id) {
@@ -341,6 +346,9 @@ export function makeServer({ coord, store, auth = new Auth(store), publicUrl = n
   }
 
   const server = http.createServer(handle);
+  // settings that a reload may change
+  server.setPassword = p => { password = p; usePassword = !!(p && (p.plain || p.hash)); };
+  server.setPublicUrl = u => { publicUrl = u || null; };
   server.requestTimeout = 0;          // long polls
   server.headersTimeout = 60000;
   server.keepAliveTimeout = 65000;

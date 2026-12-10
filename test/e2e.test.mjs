@@ -56,7 +56,8 @@ exec sh -c "$*"
   await store.addToken('test', sha256(TOKEN));
   coord = new Coordinator({ config: config(), store });
   await coord.init();
-  server = makeServer({ coord, store, auth: new Auth(store), password: { hash: await hashPassword(PASSWORD) }, failDelayMs: 10 });
+  server = makeServer({ coord, store, auth: new Auth(store), password: { hash: await hashPassword(PASSWORD) }, failDelayMs: 10,
+    reload: async by => ({ ...coord.setConfig(config(), by), restartNeeded: [] }) });
   await new Promise(r => server.listen(0, '127.0.0.1', r));
   url = `http://127.0.0.1:${server.address().port}`;
   ticker = setInterval(() => coord.tick(), 200);
@@ -343,4 +344,28 @@ test('a job outside a git repository never goes to a copy worker', async () => {
   assert.match(j.reason, /far takes only jobs in a git repository/);
   coord.cancel(j.id, 'test');
   await p;
+});
+
+test('a reload adds and removes hosts and resources at once, and keeps the old settings when the new are bad', async () => {
+  const base = config();
+  const more = { ...base, hosts: [...base.hosts, { name: 'extra', ssh: 'fake-extra', slots: 1, cores: 0, shares: [path.join(TMP, 'shared')] }],
+    resources: [...base.resources, { name: 'gpu', capacity: 1, host: 'main' }] };
+  const d = coord.setConfig(more, 'test');
+  assert.deepEqual(d.hosts, { added: ['extra'], removed: [], changed: [] });
+  assert.deepEqual(d.resources, { added: ['gpu'], removed: [], changed: [] });
+  assert.ok(coord.snapshot().hosts.some(h => h.name === 'extra'));
+  assert.ok(coord.snapshot().resources.some(r => r.name === 'gpu'));
+  assert.throws(() => coord.setConfig({ ...base, hosts: [{ name: 'x', slow: ['fast'] }] }, 'test'), /not one of/);
+  assert.ok(coord.hostConfig('extra'), 'a bad config changes nothing');
+  const back = coord.setConfig(base, 'test');
+  assert.deepEqual(back.hosts.removed, ['extra']);
+  assert.deepEqual(back.resources.removed, ['gpu']);
+  assert.ok(!coord.snapshot().hosts.some(h => h.name === 'extra'));
+  assert.match(coord.events.at(-1).text, /settings reloaded by test: hosts removed extra; resources removed gpu/);
+});
+
+test('argus reload asks the coordinator to read its settings again', async () => {
+  const r = await cli(['reload']);
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.out, /^settings reloaded \(no change to hosts or resources\)$/m);
 });
