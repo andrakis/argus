@@ -1,0 +1,56 @@
+#!/bin/sh
+# argus-ssh-gate -- the forced command for the coordinator's key on a copy
+# worker (one reached over the internet). In ~/.ssh/authorized_keys of the
+# worker's own user (one that owns nothing else):
+#
+#   restrict,command="$HOME/opt/argus/bin/argus-ssh-gate" ssh-ed25519 AAAA... argus
+#
+# (write the home folder out in full: authorized_keys does not expand $HOME).
+# It lets through what `argus run` sends, and nothing else:
+#   rsync --server ...  receiving into the copy folder (ARGUS_COPY_ROOT,
+#                       default ~/argus-jobs) -- never sending files back
+#   exec ~/opt/argus/bin/argus-remote-run ...   a job
+#   p=$(cat /tmp/argus-run/ID.pgid) ...        stop, continue or list a job's processes
+# A job runs any command its sender asks for, as this user: the gate keeps the
+# key from shells, port forwards and file reads, not from jobs. So this user
+# should own nothing but its jobs.
+set -u
+cmd=${SSH_ORIGINAL_COMMAND-}
+root=${ARGUS_COPY_ROOT:-argus-jobs}
+runner="$HOME/opt/argus/bin/argus-remote-run"
+deny() { echo "argus-ssh-gate: refused: $1" >&2; logger -t argus-ssh-gate "refused: $1" 2>/dev/null; exit 126; }
+
+case "$cmd" in
+  '') deny 'no command (no shells here)' ;;
+  *'
+'*) deny 'more than one line' ;;
+esac
+
+case "$cmd" in
+  "rsync --server "*)
+    case "$cmd" in *" --sender"*) deny 'rsync sending files back' ;; esac
+    dest=${cmd##* }
+    case "$dest" in
+      "$root"/*|"$HOME/$root"/*) ;;
+      *) deny "rsync into $dest, outside $root" ;;
+    esac
+    case "/$dest/" in */../*) deny "rsync into $dest" ;; esac
+    case "$cmd" in *[\;\&\|\`\$\<\>]*) deny 'shell characters in an rsync command' ;; esac
+    case "$cmd" in *[\*\?\[]*) deny 'wildcards in an rsync command' ;; esac
+    # shellcheck disable=SC2086
+    exec $cmd ;;
+  "exec $runner "*|"exec \$HOME/opt/argus/bin/argus-remote-run "*|"exec ~/opt/argus/bin/argus-remote-run "*)
+    exec sh -c "$cmd" ;;
+  'p=$(cat /tmp/argus-run/'*)
+    id=${cmd#'p=$(cat /tmp/argus-run/'}
+    id=${id%%.pgid*}
+    case "$id" in ''|*[!A-Za-z0-9_.-]*) deny 'a bad job id' ;; esac
+    case "$cmd" in
+      'p=$(cat /tmp/argus-run/'"$id"'.pgid 2>/dev/null) && kill -STOP -- -$p'|\
+      'p=$(cat /tmp/argus-run/'"$id"'.pgid 2>/dev/null) && kill -CONT -- -$p'|\
+      'p=$(cat /tmp/argus-run/'"$id"'.pgid 2>/dev/null) && echo "-- processes there (pid, elapsed, cpu, state, command)" && ps -o pid=,etime=,time=,stat=,args= -s "$p" | cut -c1-220')
+        exec sh -c "$cmd" ;;
+    esac
+    deny 'an unknown job command' ;;
+esac
+deny "$(printf '%s' "$cmd" | cut -c1-80)"

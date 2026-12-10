@@ -26,6 +26,8 @@ function config() {
     hosts: [
       { name: 'main', main: true, slots: 1, cores: 0, nice: 0, slotLocks: [path.join(TMP, 'slot0.lock')] },
       { name: 'vm', ssh: 'fake-vm', slots: 1, cores: 0, nice: 0, shares: [path.join(TMP, 'shared')], runner: path.join(ROOT, 'bin', 'argus-remote-run') },
+      // far away: its own home, reached through the gate, gets copies
+      { name: 'far', ssh: 'fake-far', slots: 1, cores: 0, nice: 0, shares: [path.join(TMP, 'shared')], copy: true },
     ],
     resources: [{ name: 'chrome', capacity: 1, host: 'main' }],
     folderLock: path.join(TMP, 'dir-{md5_12}.lock'),
@@ -36,12 +38,19 @@ before(async () => {
   fs.mkdirSync(path.join(TMP, 'bin'));
   fs.mkdirSync(path.join(TMP, 'shared'));
   fs.mkdirSync(path.join(TMP, 'runs'));
-  // ssh [-T] [-o X]... TARGET CMD  ->  sh -c CMD, here
+  // ssh [-T] [-o X]... TARGET CMD...  ->  sh -c CMD, here; fake-far: in its own
+  // home, through the gate, as its authorized_keys would have it
+  const FAR = path.join(TMP, 'farhome');
+  fs.mkdirSync(path.join(FAR, 'opt', 'argus', 'bin'), { recursive: true });
+  fs.symlinkSync(path.join(ROOT, 'bin', 'argus-remote-run'), path.join(FAR, 'opt', 'argus', 'bin', 'argus-remote-run'));
   fs.writeFileSync(path.join(TMP, 'bin', 'ssh'), `#!/bin/sh
 while [ $# -gt 0 ]; do case "$1" in -T) shift ;; -o) shift 2 ;; *) break ;; esac; done
-shift
+t=$1; shift
 export ARGUS_RUN_DIR=${path.join(TMP, 'runs')}
-exec sh -c "$1"
+if [ "$t" = fake-far ]; then
+  cd ${FAR} && exec env -i HOME=${FAR} PATH="$PATH" ARGUS_RUN_DIR="$ARGUS_RUN_DIR" SSH_ORIGINAL_COMMAND="$*" sh ${path.join(ROOT, 'bin', 'argus-ssh-gate')}
+fi
+exec sh -c "$*"
 `, { mode: 0o755 });
   store = await makeStore(process.env.ARGUS_TEST_STORE || 'postgres', TMP);
   await store.addToken('test', sha256(TOKEN));
@@ -51,7 +60,7 @@ exec sh -c "$1"
   await new Promise(r => server.listen(0, '127.0.0.1', r));
   url = `http://127.0.0.1:${server.address().port}`;
   ticker = setInterval(() => coord.tick(), 200);
-  const rep = () => coord.report('vm', { cpus: 4, busy: 0, mountsOk: true });
+  const rep = () => { coord.report('vm', { cpus: 4, busy: 0, mountsOk: true }); coord.report('far', { cpus: 4, busy: 0, mountsOk: true }); };
   rep();
   reporter = setInterval(rep, 1000);
 });
@@ -300,4 +309,37 @@ test('the page names its files by version, and a versioned file may be kept for 
   assert.equal(plain.headers.get('cache-control'), 'no-cache');
   const stale = await fetch(`${url}/app.js?v=000000000000`);
   assert.equal(stale.headers.get('cache-control'), 'no-cache', 'a version that is not the current one is not kept');
+});
+
+// a copy worker: the repository's tracked files, copied through the gate, and only the variables named for it
+import { execFileSync } from 'node:child_process';
+test('a copy worker gets a repository\'s tracked files only, and only the variables named for it', async () => {
+  const repo = dir('repo');
+  const git = (...a) => execFileSync('git', ['-C', repo, ...a], { stdio: 'ignore' });
+  git('init', '-q');
+  fs.writeFileSync(path.join(repo, 'a.txt'), 'tracked\n');
+  fs.writeFileSync(path.join(repo, '.gitignore'), 'ignored.txt\n');
+  fs.writeFileSync(path.join(repo, 'ignored.txt'), 'private\n');
+  fs.writeFileSync(path.join(repo, 'untracked.txt'), 'private\n');
+  fs.mkdirSync(path.join(repo, 'sub'));
+  fs.writeFileSync(path.join(repo, 'sub', 'b.txt'), 'tracked too\n');
+  git('add', 'a.txt', '.gitignore', 'sub/b.txt');
+  const r = await cli(['run', '--host', 'far', '--remote-ok', '--env', 'XPASS', '--dir', path.join(repo, 'sub'), '--',
+    'sh', '-c', 'pwd; ls -A ..; cat b.txt; echo "${XSECRET:-none} ${XPASS:-none}"'], { XSECRET: 'secret', XPASS: 'passed' });
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.err, /copying 3 tracked files/);
+  assert.equal(r.out, `${path.join(TMP, 'farhome', 'argus-jobs', 'shared', 'repo', 'sub')}\n.gitignore\na.txt\nsub\ntracked too\nnone passed\n`);
+  // a second run sends only what changed, and a tracked file deleted here goes there too
+  fs.rmSync(path.join(repo, 'a.txt'));
+  const r2 = await cli(['run', '--host', 'far', '--remote-ok', '--dir', repo, '--', 'ls', '-A']);
+  assert.equal(r2.code, 0, r2.err);
+  assert.equal(r2.out, '.gitignore\nsub\n');
+});
+
+test('a job outside a git repository never goes to a copy worker', async () => {
+  const p = cli(['run', '--host', 'far', '--remote-ok', '--dir', dir('plain'), '--', 'true']);
+  const j = await until(() => liveJob(x => x.onlyHost === 'far' && /git repository/.test(x.reason || '')), 8000, 'the reason');
+  assert.match(j.reason, /far takes only jobs in a git repository/);
+  coord.cancel(j.id, 'test');
+  await p;
 });

@@ -16,6 +16,30 @@ function kinds(v, what) {
   return [...new Set(list)];
 }
 
+// A copy worker: no shared folders; the repository's tracked files are copied
+// to it, under `root` (relative to its user's home), before each job.
+// { root, env[] }: env names the variables it gets (it gets no others).
+const COPY_ENV = ['LANG', 'LC_ALL', 'TZ', 'MAKEFLAGS', 'CI'];
+function copyConfig(h) {
+  if (!h.copy) return null;
+  const c = h.copy === true ? {} : h.copy;
+  const root = String(c.root || 'argus-jobs').replace(/\/+$/, '');
+  if (root.startsWith('/') || root.split('/').includes('..')) throw new Error(`host ${h.name}: copy.root is a folder under the worker's home, as argus-jobs`);
+  return { root, env: c.env ? [].concat(c.env).map(String) : COPY_ENV };
+}
+
+// where a copy worker keeps a repository, and runs a job from a folder in it:
+// root/<share's last part>/<path under the share>
+export function copyPaths(hc, j) {
+  const top = j.gitTop;
+  const share = (hc.shares || []).find(s => top === s || top.startsWith(s.endsWith('/') ? s : s + '/'));
+  if (!share) return null;
+  const rel = top.slice(share.length).replace(/^\/+/, '');
+  const to = [hc.copy.root, share.replace(/\/+$/, '').split('/').pop(), rel].filter(Boolean).join('/');
+  const sub = j.dir === top ? '' : j.dir.slice(top.length).replace(/^\/+/, '');
+  return { from: top, to, runDir: sub ? `${to}/${sub}` : to, env: hc.copy.env };
+}
+
 export function normalizeConfig(c) {
   const hosts = (c.hosts || []).map((h, i) => ({
     slots: 2, cores: c.defaults?.cores ?? 3, nice: 10, overcommit: 1,
@@ -25,6 +49,8 @@ export function normalizeConfig(c) {
     slotLocks: (h.slotLocks || []).map(expandHome),
     runner: h.runner || '$HOME/opt/argus/bin/argus-remote-run',
     slow: kinds(h.slow, `host ${h.name}: slow`),
+    copy: copyConfig(h),
+    projects: h.projects ? [].concat(h.projects).map(String) : null,
   }));
   if (!hosts.some(h => h.main) && hosts.length) hosts[0].main = true;
   return {
@@ -113,6 +139,8 @@ export class Coordinator {
       slot: kind === 'hold' ? false : spec.slot !== false,
       remoteOk: !!spec.remoteOk, onlyHost: spec.onlyHost || null, movedTo: null,
       heavy: kind === 'hold' ? [] : kinds(spec.heavy, 'heavy'),
+      gitTop: kind === 'hold' ? null : (spec.gitTop ? String(spec.gitTop) : null),
+      envPass: kind === 'hold' ? [] : [].concat(spec.envPass || []).map(String).filter(n => /^[A-Za-z_][A-Za-z0-9_]*$/.test(n)),
       folderLock: kind === 'hold' ? false : spec.folderLock !== false,
       limit: spec.limit ?? d.limit, report: spec.report ?? d.report,
       expiresAt: kind === 'hold' ? t + 1000 * Math.min(Number(spec.seconds || 1800), 4 * 3600) : null,
@@ -151,6 +179,7 @@ export class Coordinator {
       cores: j.cores, slot: j.slot, remoteOk: j.remoteOk, onlyHost: j.onlyHost, movedTo: j.movedTo, heavy: j.heavy || [],
       host: j.host, slotIndex: j.slotIndex, main: h ? !!h.main : null,
       ssh: h && !h.main ? h.ssh : null, runner: h && !h.main ? h.runner : null, nice: h ? h.nice : null,
+      copy: h && h.copy && j.gitTop ? copyPaths(h, j) : null, gitTop: j.gitTop || null,
       slotLock: h && j.slotIndex != null ? h.slotLocks[j.slotIndex] || null : null,
       folderLockFile: j.folderLock && this.config.folderLock && j.dir ? fillPattern(this.config.folderLock, j.dir) : null,
       cancel: j.cancel, cancelledBy: j.cancelledBy || null, stop: j.stop, reason: j.reason, rc: j.rc, note: j.note,
@@ -372,7 +401,7 @@ export class Coordinator {
       const fresh = !!h.report && t - h.reportAt <= FRESH_MS;
       return {
         name: hc.name, main: hc.main, slots: hc.slots, cores: hc.cores, shares: hc.shares,
-        overcommit: hc.overcommit, state: h.state, fresh, slow: hc.slow,
+        overcommit: hc.overcommit, state: h.state, fresh, slow: hc.slow, copy: !!hc.copy, projects: hc.projects,
         cpus: fresh ? h.report.cpus : null, busy: fresh ? h.report.busy : null,
         mountsOk: fresh ? h.report.mountsOk !== false : null,
         heldSlots: this.heldSlots.get(hc.name) || [], blockedSlots: [...h.blocked.keys()],
@@ -433,17 +462,18 @@ export class Coordinator {
         const r = h.report;
         const fresh = !!r && t - h.reportAt <= FRESH_MS;
         return {
-          name: hc.name, main: hc.main, state: h.state, slots: hc.slots, cores: hc.cores, slow: hc.slow,
+          name: hc.name, main: hc.main, state: h.state, slots: hc.slots, cores: hc.cores, slow: hc.slow, copy: !!hc.copy,
           fresh, reportAge: r ? Math.round((t - h.reportAt) / 1000) : null,
           cpus: r?.cpus ?? null, busy: r?.busy ?? null, load: r?.load ?? null, mem: r?.mem ?? null,
-          disk: r?.disk ?? null, mountsOk: r?.mountsOk ?? null, uptime: r?.uptime ?? null,
+          disk: r?.disk ?? null, mountsOk: r?.mountsOk ?? null, uptime: r?.uptime ?? null, cpuModel: r?.cpuModel ?? null,
           argusCores: this.argusCores(hc.name), quiet: this.quiet.has(hc.name),
           heldOutside: this.heldSlots.get(hc.name) || [],
           top: (r?.top || []).map(p => ({ ...p, job: sidJob.get(`${hc.name}:${p.sid}`) || null })),
         };
       }),
       resources: this.config.resources.map(r => ({
-        name: r.name, capacity: r.capacity, host: r.host || null, quiet: r.quiet, onBusy: r.onBusy,
+        name: r.name, capacity: r.capacity, host: r.host || null, port: r.port || null, quiet: r.quiet, onBusy: r.onBusy,
+        runsOn: r.runsOn || null, about: r.about || null,
         holders: live.filter(j => j.state !== 'waiting' && j.needs.includes(r.name)).map(j => j.id),
         outside: this.external.get(r.name) || [],
       })),

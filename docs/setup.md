@@ -59,10 +59,14 @@ not change what runs.
      under one of them), and `slow`: what a worker is slow at, `["network"]` (on Wi-Fi, say, or
      mounting the folders over a slow link) and/or `["cpu"]`. A job marked `argus run --heavy
      network` (or `cpu`) does not go to a worker slow at it, unless sent there by name.
+     `projects` limits a worker to jobs of those projects; `copy` makes it a copy worker (see
+     [A worker over the internet](#a-worker-over-the-internet)).
    - `resources`: `name`, `capacity` (default 1), `host` (jobs that need it run there), `port` (a
      TCP port on that host: connections to it from outside a job that holds it mark it busy),
      `quiet` (hosts that take no new jobs while it is held) and `onBusy` (`wait`: a claim waits
      for those hosts to finish their jobs; `pause`: their jobs are stopped while it is held).
+     `runsOn` and `about` say what it is, for the page: a browser on another machine, reached
+     through an ssh tunnel on `host:port`, is `"runsOn": "laptop", "about": "Chrome Dev, tunnelled"`.
    - `defaults`: `cores`, `limit` (seconds before a job is stopped, 0 for never), `report` (seconds
      before a stall report).
    - Taking over from an older lock script: `slotLocks` on a host (lock files, one per slot, that
@@ -118,6 +122,59 @@ not change what runs.
    `systemctl --user restart argusd`.
 
 A worker whose agent has not reported for 20 s, or whose shares are not mounted, takes no jobs.
+
+## A worker over the internet
+
+A machine elsewhere (a VPS, say) cannot mount the builder's folders, and should get as little as
+possible. Make it a **copy worker**: before each job, `argus run` copies the job's git repository
+to it with `rsync` over ssh, then runs the job there as usual (output, exit status and Ctrl+C come
+back as for any worker).
+
+- **Only tracked files go**: what `git ls-files` lists (with submodules), from the working tree, so
+  uncommitted edits too. Untracked and ignored files (build outputs, and wherever private data
+  lives) never go, and a job outside a git repository never goes to such a worker. A tracked file
+  deleted here is deleted there. Nothing comes back but the job's output.
+- **Only named variables go**: the job's environment is not sent, except `LANG`, `LC_ALL`, `TZ`,
+  `MAKEFLAGS` and `CI` (or the host's `copy.env` list), and what `argus run --env NAME` adds.
+- **Its key can only do that**: the builder's key for it is forced through `argus-ssh-gate`,
+  which lets rsync receive into the copy folder and starts jobs, and refuses shells, forwarding,
+  reading files and sending any back. Jobs still run whatever their sender asks, as the worker's
+  user, so give it a user of its own that owns nothing else.
+- Its agent reports over HTTPS to the page's address, so nothing at home is opened to it.
+
+On the worker (as root, then as the new user):
+
+```
+adduser --disabled-password argus            # a user that owns nothing else
+# as argus: Node 22.13 or later, rsync 3.2.3 or later, and what the jobs build with
+git clone https://github.com/andrakis/argus && cd argus && sh deploy/install.sh --agent
+loginctl enable-linger argus                 # as root: its agent runs without a login
+```
+
+`~/.config/argus/client.json` (mode 600), with a token made on the builder by `argusd admin token NAME`:
+
+```json
+{ "url": "https://argus.example.org", "token": "arg_...", "agent": { "name": "far" } }
+```
+
+and in `~/.ssh/authorized_keys`, the builder's key for it (a key of its own), on one line:
+
+```
+restrict,command="/home/argus/opt/argus/bin/argus-ssh-gate" ssh-ed25519 AAAA... builder-to-far
+```
+
+On the builder, an ssh alias for it (`~/.ssh/config`: `Host far`, `HostName`, `User argus`,
+`IdentityFile`, `IdentitiesOnly yes`) and the host in `config.json`:
+
+```json
+{ "name": "far", "ssh": "far", "copy": true, "shares": ["~/src"], "slots": 2, "cores": 2,
+  "slow": ["network"], "projects": ["engine"] }
+```
+
+`copy` may be `{ "root": "argus-jobs", "env": ["LANG", ...] }`: `root` is the folder under the
+worker's home the repositories go to (as `root/src/engine` for `~/src/engine`). `projects` keeps it
+to the projects you choose. The first copy of a repository sends all of it; later ones send what
+changed. Copies stay there for the next job: to remove one, delete its folder on the worker.
 
 ## The page
 

@@ -88,6 +88,7 @@ function hostCard(hst, s) {
     h('div', { class: 'row' }, h('b', {}, 'CPU'),
       bar([['argus', 0, argus / cpus, `Argus jobs: ${argus.toFixed(1)}`], ['outside', argus / cpus, outside / cpus, `outside Argus: ${outside.toFixed(1)}`]]),
       h('span', {}, hst.busy != null ? `${hst.busy.toFixed(1)} / ${cpus}` : '?')),
+    hst.cpuModel ? h('div', { class: 'row model' }, h('b', {}, ''), h('span', { title: 'the processor' }, hst.cpuModel)) : null,
     h('div', { class: 'row' }, h('b', {}, 'Memory'),
       bar([['mem', 0, hst.mem ? memUsed / hst.mem.total : 0]]),
       h('span', {}, hst.mem ? `${gb(memUsed)} / ${gb(hst.mem.total)} GB` : '?')),
@@ -122,11 +123,14 @@ function render(s) {
   $('#hosts').append(h('div', { class: 'legend' }, h('i', { style: { background: 'var(--argus)' } }), 'Argus jobs', h('i', { style: { background: 'var(--outside)' } }), 'outside Argus'));
 
   $('#resources tbody').replaceChildren(...(s.resources.length ? s.resources.map(r => h('tr', {},
-    h('td', {}, r.name), h('td', {}, r.host || 'any'), h('td', {}, r.quiet.length ? `${r.quiet.join(', ')} (${r.onBusy})` : '–'),
+    h('td', { title: r.about || '' }, r.name, r.about ? h('div', { class: 'dir' }, r.about) : null),
+    h('td', {}, r.runsOn || '–'),
+    h('td', {}, r.host ? `${r.host}${r.port ? `:${r.port}` : ''}` : 'any'),
+    h('td', {}, r.quiet.length ? `${r.quiet.join(', ')} (${r.onBusy})` : '–'),
     h('td', {},
       r.holders.map(id => { const j = s.jobs.find(x => x.id === id); return h('div', {}, `held by ${id}${j?.startedAt ? ` for ${age((s.now - j.startedAt) / 1000)}` : ''}${j?.expiresAt ? ` until ${clock(j.expiresAt)}` : ''}`, j?.kind === 'hold' ? h('button', { onclick: () => act('POST', `/api/jobs/${id}/release`) }, 'Release') : null); }),
       r.outside.map(u => h('div', { class: 'outside-use', title: u.cmd }, `in use outside Argus: pid ${u.pid} ${u.cmd.slice(0, 50)} (${u.cwd})`)),
-      !r.holders.length && !r.outside.length ? 'free' : null))) : [h('tr', {}, h('td', { colspan: 4, class: 'empty' }, 'none configured'))]));
+      !r.holders.length && !r.outside.length ? 'free' : null))) : [h('tr', {}, h('td', { colspan: 5, class: 'empty' }, 'none configured'))]));
 
   $('#nrun').textContent = running.length;
   $('#running tbody').replaceChildren(...(running.length ? running.map(j => h('tr', {},

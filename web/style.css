@@ -74,3 +74,5 @@ code { background: var(--line); padding: 1px 5px; border-radius: 4px; }
 .top .o b { color: var(--warn); }
 .top .jobcmd { opacity: .75; }
 .pill.slow { background: color-mix(in srgb, var(--warn) 20%, transparent); color: var(--warn); }
+.row.model { margin-top: -2px; font-size: 12px; }
+.row.model span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

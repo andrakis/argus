@@ -5,13 +5,14 @@
 //            state: 'active'|'drain'|'pause', fresh, mountsOk, busy (processors
 //            busy, or null), heldSlots[] (slot indexes held outside Argus),
 //            blockedSlots[] (indexes not to hand out for a while), overcommit,
-//            slow[] ('cpu', 'network': what it is slow at) }
+//            slow[] ('cpu', 'network': what it is slow at), copy (gets the
+//            repository copied, so takes only jobs in one), projects[] (only these, if set) }
 // resources: { name, capacity, host (jobs needing it run there), quiet[] (hosts
 //            it keeps quiet), onBusy: 'wait'|'pause', external (users outside Argus) }
 // jobs:      the unfinished ones, oldest first: { id, state:
 //            'waiting'|'granted'|'running', host, slotIndex, needs[], cores,
 //            slot (takes a slot), remoteOk, onlyHost, movedTo, dir, folderLock,
-//            heavy[] ('cpu', 'network': what it leans on) }
+//            heavy[] ('cpu', 'network': what it leans on), gitTop (its repository) }
 // busyFolders: folders whose lock is held outside Argus
 //
 // Returns { grants: [{ id, host, slotIndex }], reasons: Map id -> why it waits,
@@ -112,7 +113,11 @@ export function place({ hosts, resources, jobs, busyFolders = [] }) {
       if (target && h.name !== target) continue;
       if (!h.main) {
         if (!j.remoteOk && j.movedTo !== h.name) continue;
-        if (!under(j.dir, h.shares)) { if (target) why.push(`${h.name} does not share ${j.dir}`); continue; }
+        if (h.projects && !h.projects.includes(j.project)) { if (target) why.push(`${h.name} takes only ${h.projects.join(', ')}`); continue; }
+        if (h.copy) {
+          // a copy worker gets a repository's tracked files: the job must be in one, under its shares
+          if (!j.gitTop || !under(j.gitTop, h.shares)) { if (target) why.push(`${h.name} takes only jobs in a git repository under ${(h.shares || []).join(', ')}`); continue; }
+        } else if (!under(j.dir, h.shares)) { if (target) why.push(`${h.name} does not share ${j.dir}`); continue; }
         if (!h.fresh) { why.push(`${h.name} is not reporting`); continue; }
         if (h.mountsOk === false) { why.push(`${h.name} has lost its shared folders`); continue; }
         // a job that leans on what a worker is slow at goes elsewhere, unless sent there by name

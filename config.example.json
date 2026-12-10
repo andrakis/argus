@@ -1,8 +1,15 @@
 {
   "_comment": "argusd's settings: copy to ~/.config/argus/config.json on the coordinator's machine. Names here are made up.",
-  "listen": { "host": "0.0.0.0", "port": 3040 },
+  "listen": {
+    "host": "0.0.0.0",
+    "port": 3040
+  },
   "publicUrl": "https://argus.example.org",
-  "defaults": { "cores": 3, "limit": 14400, "report": 7200 },
+  "defaults": {
+    "cores": 3,
+    "limit": 14400,
+    "report": 7200
+  },
   "hosts": [
     {
       "name": "builder",
@@ -16,19 +23,57 @@
       "ssh": "me@vm.example.lan",
       "slots": 2,
       "cores": 3,
-      "shares": ["~/src"]
+      "shares": [
+        "~/src"
+      ]
     },
     {
       "name": "laptop",
       "ssh": "laptop-linux",
       "slots": 2,
       "cores": 3,
-      "shares": ["~/src"],
-      "slow": ["network"]
+      "shares": [
+        "~/src"
+      ],
+      "slow": [
+        "network"
+      ]
+    },
+    {
+      "name": "far",
+      "ssh": "far",
+      "copy": true,
+      "shares": [
+        "~/src"
+      ],
+      "slots": 2,
+      "cores": 2,
+      "slow": [
+        "network"
+      ],
+      "projects": [
+        "engine"
+      ]
     }
   ],
   "resources": [
-    { "name": "chrome-9222", "port": 9222, "host": "builder", "quiet": ["laptop"], "onBusy": "wait" },
-    { "name": "chrome-9224", "port": 9224, "host": "builder" }
+    {
+      "name": "chrome-9222",
+      "port": 9222,
+      "host": "builder",
+      "quiet": [
+        "laptop"
+      ],
+      "onBusy": "wait",
+      "runsOn": "laptop",
+      "about": "the laptop's Chrome, its CDP port tunnelled to the builder"
+    },
+    {
+      "name": "chrome-9224",
+      "port": 9224,
+      "host": "builder",
+      "runsOn": "builder",
+      "about": "Chrome Dev, started with --remote-debugging-port=9224"
+    }
   ]
 }
