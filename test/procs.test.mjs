@@ -1,7 +1,8 @@
 // Short names for command lines, as the page shows a machine's busiest processes.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { shortCommand } from '../lib/procs.mjs';
+import { spawn } from 'node:child_process';
+import { shortCommand, topProcesses } from '../lib/procs.mjs';
 
 test('an interpreter shows its script, past its options and their values', () => {
   assert.equal(shortCommand(['/opt/node/v26/bin/node', '--require', '/p/node_modules/tsx/preflight.cjs', '--import', 'file:///p/loader.mjs', '/p/tools/ab-run.mjs', 'probe-1', '--seed', '103']),
@@ -24,4 +25,33 @@ test('anything else shows its own name and arguments, paths cut short', () => {
 test('a long one ends in an ellipsis within the limit', () => {
   const s = shortCommand(['qemu-system-x86_64', ...Array.from({ length: 30 }, (_, i) => `-device${i}`)], 40);
   assert.ok(s.length <= 41 && s.endsWith('…'), s);
+});
+
+test('a script whose work is short programs is seen busy, with what its children used', { skip: process.platform !== 'linux' }, async () => {
+  // each child spins for about 0.1 s and ends, far too short to be seen alone
+  const sh = spawn('sh', ['-c', 'while :; do node -e "const t = Date.now(); while (Date.now() - t < 100);"; done'], { stdio: 'ignore' });
+  try {
+    await new Promise(r => setTimeout(r, 500));
+    const top = await topProcesses(1500, 50, 0);
+    const me = top.find(p => p.pid === sh.pid);
+    assert.ok(me, 'the script is in the list');
+    assert.ok(me.cpu >= 0.3, `the script is credited with its children's CPU (${me.cpu})`);
+    assert.ok(me.cpu <= 1.3, `but no more than one processor's worth (${me.cpu})`);
+  } finally { sh.kill('SIGKILL'); }
+});
+
+test('a long child and its own child ending together are not counted twice', { skip: process.platform !== 'linux' }, async () => {
+  // a child that spins 0.8 s, then starts a grandchild that spins 0.8 s; the two
+  // end together inside the window, after both were seen at its start
+  const spin = 'const t = Date.now(); while (Date.now() - t < 800);';
+  const sh = spawn('sh', ['-c', `sleep 0.2; sh -c 'node -e "${spin}" & node -e "${spin}"; wait'; sleep 5`], { stdio: 'ignore' });
+  try {
+    await new Promise(r => setTimeout(r, 700));
+    const top = await topProcesses(1500, 50, 0);
+    const me = top.find(p => p.pid === sh.pid);
+    const cpu = me ? me.cpu : 0;
+    // the two spinners had used about 0.45 s each when the window opened; what
+    // is left of both is about 0.7 s, so at most 0.7 / 1.5 of a processor
+    assert.ok(cpu <= 0.75, `not credited with what was counted before the window (${cpu})`);
+  } finally { sh.kill('SIGKILL'); }
 });
