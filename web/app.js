@@ -146,8 +146,12 @@ function render(s) {
     : [h('tr', {}, h('td', { colspan: 6, class: 'empty' }, 'nothing running'))]));
 
   $('#nwait').textContent = waiting.length;
-  $('#waiting tbody').replaceChildren(...(waiting.length ? waiting.map(j => {
-    const sel = h('select', { title: 'run it only on this host', onchange: e => e.target.value && act('POST', `/api/jobs/${j.id}/move`, { host: e.target.value }) },
+  if (!menuInUse()) $('#waiting tbody').replaceChildren(...(waiting.length ? waiting.map(j => {
+    const sel = h('select', {
+      title: 'run it only on this host',
+      onchange: e => { const host = e.target.value; e.target.blur(); if (host) act('POST', `/api/jobs/${j.id}/move`, { host }); },
+      onkeydown: e => { if (e.key === 'Escape') e.target.blur(); },
+    },
       h('option', { value: '' }, j.movedTo ? `on ${j.movedTo}` : 'Move to…'),
       s.hosts.filter(x => x.name !== j.movedTo).map(x => h('option', { value: x.name }, `${x.name} (${x.busy != null ? x.busy.toFixed(1) : '?'}/${x.cpus || '?'} busy)`)));
     return h('tr', {},
@@ -167,10 +171,36 @@ function render(s) {
   $('#events').replaceChildren(...s.events.map(e => h('li', {}, h('time', {}, clock(e.at)), e.text)));
 }
 
+// A redraw replaces the tables' rows. A native <select> that is replaced
+// closes at once, and a click whose button is replaced between the press
+// and the release is lost. So the waiting table is kept while one of its
+// Move menus has focus (picking a host or Escape gives the focus up), and
+// nothing is redrawn while a mouse button is down. A press on a <select>
+// is not counted: its menu may swallow the release, and the focus rule
+// covers it. A press older than 10 s no longer holds redraws back.
+let last = null, stale = false, pressedAt = 0;
+const pressed = () => Date.now() - pressedAt < 10000;
+function menuInUse() {
+  const a = document.activeElement;
+  return !!a && a.tagName === 'SELECT' && $('#waiting').contains(a);
+}
+addEventListener('pointerdown', e => { if (!e.target.closest('select')) pressedAt = Date.now(); }, true);
+for (const ev of ['pointerup', 'pointercancel']) addEventListener(ev, () => {
+  pressedAt = 0;
+  // after the click this release makes has run
+  if (stale) setTimeout(() => { if (stale && !pressed()) { stale = false; render(last); } });
+}, true);
+document.addEventListener('focusout', e => {
+  if (e.target.tagName === 'SELECT' && last) setTimeout(() => { if (!pressed()) render(last); });
+});
+
 let timer;
 async function refresh() {
   clearTimeout(timer);
-  try { render(await api('GET', '/api/state')); } catch (e) { if (e.message !== 'not logged in') $('#summary').textContent = `no answer (${e.message})`; }
+  try {
+    last = await api('GET', '/api/state');
+    if (pressed()) stale = true; else { stale = false; render(last); }
+  } catch (e) { if (e.message !== 'not logged in') $('#summary').textContent = `no answer (${e.message})`; }
   timer = setTimeout(refresh, document.hidden ? 15000 : 2000);
 }
 document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
