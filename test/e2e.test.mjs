@@ -46,7 +46,7 @@ before(async () => {
   fs.writeFileSync(path.join(TMP, 'bin', 'ssh'), `#!/bin/sh
 while [ $# -gt 0 ]; do case "$1" in -T) shift ;; -o) shift 2 ;; *) break ;; esac; done
 t=$1; shift
-export ARGUS_RUN_DIR=${path.join(TMP, 'runs')}
+export ARGUS_RUN_DIR=${path.join(TMP, 'runs')} ARGUS_KILL_GRACE=1
 if [ "$t" = fake-far ]; then
   cd ${FAR} && exec env -i HOME=${FAR} PATH="$PATH" ARGUS_RUN_DIR="$ARGUS_RUN_DIR" SSH_ORIGINAL_COMMAND="$*" sh ${path.join(ROOT, 'bin', 'argus-ssh-gate')}
 fi
@@ -155,6 +155,34 @@ test('cancel stops a running job and frees its slot', async () => {
   const r = await p;
   assert.ok(r.ms < 8000);
   assert.notEqual(r.code, 0);
+  assert.equal(ended(j.id).state, 'cancelled');
+});
+
+test('a stop kills what is left of the job, even a program that ignores SIGTERM after its parent is gone', async () => {
+  const d = dir('t4b');
+  // the stubborn one ignores SIGTERM, keeps the slot's lock file (inherited) and outlives the job's shell
+  const p = cli(['run', '--dir', d, '--', 'sh', '-c', '(trap "" TERM; exec sleep 60) & echo $! > pid; wait'],
+    { ARGUS_KILL_GRACE_MS: '1000' });
+  const j = await until(() => liveJob(x => x.state === 'running' && x.dir === d), 8000, 'the job to run');
+  await until(() => fs.existsSync(path.join(d, 'pid')) && fs.readFileSync(path.join(d, 'pid'), 'utf8').trim(), 8000, 'its pid');
+  const pid = Number(fs.readFileSync(path.join(d, 'pid'), 'utf8'));
+  await fetch(`${url}/api/jobs/${j.id}/cancel`, { method: 'POST', headers: { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' }, body: '{}' });
+  const r = await p;
+  assert.match(r.err, /outlived SIGTERM/);
+  assert.throws(() => process.kill(pid, 0), 'the stubborn process is gone by the time the job is reported ended');
+  assert.equal(ended(j.id).state, 'cancelled');
+});
+
+test('a stop on another host kills what is left of the job there too', async () => {
+  const d = dir('t4c');
+  const p = cli(['run', '--remote-ok', '--host', 'vm', '--dir', d, '--', 'sh', '-c', '(trap "" TERM; exec sleep 60) & echo $! > pid; wait']);
+  const j = await until(() => liveJob(x => x.state === 'running' && x.dir === d), 8000, 'the job to run');
+  await until(() => fs.existsSync(path.join(d, 'pid')) && fs.readFileSync(path.join(d, 'pid'), 'utf8').trim(), 8000, 'its pid');
+  const pid = Number(fs.readFileSync(path.join(d, 'pid'), 'utf8'));
+  await fetch(`${url}/api/jobs/${j.id}/cancel`, { method: 'POST', headers: { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' }, body: '{}' });
+  const r = await p;
+  assert.match(r.err, /outlived SIGTERM/);
+  assert.throws(() => process.kill(pid, 0), 'the stubborn process is gone by the time the job is reported ended');
   assert.equal(ended(j.id).state, 'cancelled');
 });
 
