@@ -5,7 +5,8 @@
 //   node tools/demo.mjs [PORT] [HOST]     then open http://HOST:PORT/
 //
 // The machines are builder (the main one), vm and laptop (on Wi-Fi, so slow at
-// network); a little over half an hour of jobs has happened before it starts.
+// network). About three hours of earlier runs come first, so jobs have usual
+// times and the timeline has a past; then the last half hour leads up to now.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -17,7 +18,7 @@ const port = Number(process.argv[2] || 3041);
 const bind = process.argv[3] || '127.0.0.1';
 const MIN = 60000;
 
-let clock = Date.now() - 38 * MIN;          // the past is played out first
+let clock = Date.now() - (38 + 145) * MIN;  // the past is played out first
 let live = false;
 const now = () => (live ? Date.now() : clock);
 const step = m => { clock += m * MIN; report(); startGranted(); };
@@ -90,7 +91,46 @@ function report() {
   });
 }
 
-// ---- the past ------------------------------------------------------------
+// ---- earlier runs: usual times for what runs later -----------------------
+// Each batch is queued at once; each job ends the given minutes after it starts.
+// rc 'cancel' cancels it then instead.
+const RELEASE = { project: 'engine', dir: src('engine'), argv: ['make', '-j3', 'release'], remoteOk: true };
+const UNIT = { project: 'engine', dir: src('engine'), argv: ['make', '-j3', 'test'], remoteOk: true };
+const LINT = { project: 'shop', dir: src('shop'), argv: ['npm', 'run', 'lint'], remoteOk: true };
+const E2E = { project: 'shop', dir: src('shop'), argv: ['npm', 'run', 'e2e'], needs: ['chrome-9222'] };
+const ITEST = { project: 'shop', dir: src('shop-api'), argv: ['go', 'test', './...', '-run', 'Integration'], remoteOk: true };
+const TSC = { project: 'shop', dir: src('shop-web'), argv: ['npx', 'tsc', '--noEmit', '-p', '.'], remoteOk: true };
+const HUGO = { project: 'site', dir: src('site'), argv: ['hugo', '--minify'], remoteOk: true };
+const BAKE = { project: 'game', dir: src('game'), argv: ['python3', 'tools/bake_lightmaps.py', '--level', 'harbour'], needs: ['gpu'] };
+const IMAGES = { project: 'os', dir: src('os'), argv: ['make', 'disk-images'], remoteOk: true, heavy: ['network'] };
+const ISO = { project: 'os', dir: src('os-live'), argv: ['make', 'live.iso'], remoteOk: true, heavy: ['network'] };
+const FUZZ = { project: 'engine', dir: src('engine-fuzz'), argv: ['cargo', 'fuzz', 'run', 'parser', '--', '-max_total_time=1800'], remoteOk: true };
+const BENCH = { project: 'engine', dir: src('engine-bench'), argv: ['make', 'bench'] };
+function batch(list) {
+  const runs = list.map(([spec, min, rc = 0]) => ({ j: coord.createJob({ client, ...spec }), min, rc }));
+  startGranted();
+  while (runs.some(r => !r.over)) {
+    step(1);
+    for (const r of runs) {
+      if (r.over || !r.j.startedAt || now() - r.j.startedAt < r.min * MIN) continue;
+      if (r.rc === 'cancel') { coord.cancel(r.j.id, 'me'); coord.done(r.j.id, { rc: 143 }); } else coord.done(r.j.id, { rc: r.rc });
+      r.over = true;
+    }
+    startGranted();
+  }
+}
+report();
+batch([[RELEASE, 9], [LINT, 4], [UNIT, 7], [IMAGES, 18], [E2E, 6], [HUGO, 1]]);
+step(12);
+batch([[ITEST, 15], [TSC, 5], [BAKE, 25], [FUZZ, 31], [HUGO, 1], [BENCH, 12]]);
+step(9);
+batch([[RELEASE, 10], [UNIT, 8], [IMAGES, 17], [TSC, 5], [E2E, 7, 1], [ISO, 26]]);
+step(14);
+batch([[RELEASE, 8], [ITEST, 16], [BAKE, 24], [FUZZ, 30], [TSC, 6], [LINT, 3, 'cancel'], [ISO, 27]]);
+await store.idle();                         // the store has them before the usual times are asked for
+clock = Math.max(clock, Date.now() - 38 * MIN);
+
+// ---- the last half hour ---------------------------------------------------
 report();
 submit('lint', { project: 'shop', dir: src('shop'), argv: ['npm', 'run', 'lint'], remoteOk: true });
 submit('unit', { project: 'engine', dir: src('engine'), argv: ['make', '-j3', 'test'], remoteOk: true });
