@@ -52,13 +52,15 @@ async function showLogin() {
   if (password) $('#password').focus();
 }
 
-function cmdCell(j) {
+// note: a line under it (an ended job's, e.g. what it left running)
+function cmdCell(j, note) {
   const text = j.kind === 'hold' ? `hold ${j.needs.join(', ')}` : (j.argv || []).join(' ');
   return h('td', { class: 'cmd', title: text },
     j.project ? h('span', { class: 'proj' }, j.project) : null,
     text.length > 160 ? text.slice(0, 157) + '…' : text,
     j.label ? h('span', { class: 'dir' }, ` (${j.label})`) : null,
-    j.needs.length && j.kind !== 'hold' ? h('span', { class: 'dir' }, ` needs ${j.needs.join(', ')}`) : null);
+    j.needs.length && j.kind !== 'hold' ? h('span', { class: 'dir' }, ` needs ${j.needs.join(', ')}`) : null,
+    note ? h('div', { class: 'why' }, note) : null);
 }
 
 function bar(parts) {
@@ -165,7 +167,7 @@ function render(s) {
     const cls = j.state === 'done' ? (j.rc ? 'st-failed' : 'st-done') : `st-${j.state}`;
     return h('tr', {}, h('td', {}, j.id), h('td', { class: cls }, how),
       h('td', {}, j.startedAt && j.endedAt ? age((j.endedAt - j.startedAt) / 1000) : '–'),
-      h('td', {}, j.host || '–'), h('td', {}, j.endedAt ? clock(j.endedAt) : ''), cmdCell(j));
+      h('td', {}, j.host || '–'), h('td', {}, j.endedAt ? clock(j.endedAt) : ''), cmdCell(j, j.note));
   }));
 
   $('#events').replaceChildren(...s.events.map(e => h('li', {}, h('time', {}, clock(e.at)), e.text)));

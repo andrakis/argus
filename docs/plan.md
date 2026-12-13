@@ -116,7 +116,9 @@ the switch) counts as taken. So the switch-over needs no quiet moment.
 
 From the page and the CLI:
 
-- **cancel** a waiting or running job (running: SIGTERM to its process group, SIGKILL 10 s later);
+- **cancel** a waiting or running job (running: SIGTERM to every process of the job -- its session, and any
+  carrying its ARGUS_JOB mark -- and SIGKILL 10 s later to what is left). What a job leaves running when it
+  ends by itself is stopped the same way 2 s after, and noted on the job, unless it ran with `--leave-running`;
 - **move** a waiting job to a host (it then goes only there);
 - **drain** a host: it takes no new jobs; running ones finish;
 - **pause** a host: drain, and stop (SIGSTOP) its running jobs until **resume**;

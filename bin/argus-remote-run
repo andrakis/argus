@@ -6,9 +6,13 @@
 # nice NICE, on CORES processors of its own (slot K's, counted down from the
 # top), in a session of its own, whose id is in /tmp/argus-run/ID.pgid. When
 # stdin ends (the sender, or its ssh, has gone, or it cancelled the job), the
-# whole session is stopped: TERM, then KILL 10 s later (ARGUS_KILL_GRACE, in
-# seconds) to every process still in it, even one that left the job's group;
-# this exits only once that is done, so the slot is not given out meanwhile.
+# whole job is stopped: TERM, then KILL 10 s later (ARGUS_KILL_GRACE, in
+# seconds) to every process still in its session, even one that left the
+# job's group, and to any that carries its mark (ARGUS_JOB=ID in its
+# environment), even one that left the session; this exits only once that is
+# done, so the slot is not given out meanwhile. What the job leaves running
+# when it ends by itself is stopped the same way, 2 s after (ARGUS_TIDY), unless
+# the sender asked to keep it (ARGUS_LEAVE_RUNNING=1 in its environment block).
 # A host that mounts the shared folders itself (sshfs) has a mount hook,
 # ~/.config/argus/mount-hook (a script, or a link to one), run first.
 hook=${ARGUS_MOUNT_HOOK:-$HOME/.config/argus/mount-hook}
@@ -55,27 +59,53 @@ rm -f "$ar_r/$ar_id.pgid"
 # setsid may fork (when this is a group leader): the job's session is the one
 # its first process names, in ID.pgid; setsid -w hands back its status
 # shellcheck disable=SC2016,SC2086
-setsid -w sh -c 'echo $$ > "$0"; shift; exec "$@"' "$ar_r/$ar_id.pgid" - $ar_pin $ar_pri "$@" </dev/null &
+ARGUS_JOB=$ar_id setsid -w sh -c 'echo $$ > "$0"; shift; exec "$@"' "$ar_r/$ar_id.pgid" - $ar_pin $ar_pri "$@" </dev/null &
 ar_j=$!
-ar_left() { ps -o pid=,stat= -s "$1" | awk '$2 !~ /^Z/ { print $1 }'; }   # (zombies are dead already)
-ar_sig() {    # ar_sig SIG SID: the session's group, then each process left in the session
-  /usr/bin/kill -s "$1" -- "-$2" 2>/dev/null
-  for p in $(ar_left "$2"); do /usr/bin/kill -s "$1" "$p" 2>/dev/null; done
+ar_left() {   # ar_left SID: the job's live processes: its session's, and any with its mark
+  { ps -o pid= -s "$1"
+    grep -lsz "^ARGUS_JOB=$ar_id\$" /proc/[0-9]*/environ | cut -d/ -f3
+  } | sort -un | while read -r p; do
+    [ "$p" = "$$" ] && continue
+    case $(ps -o stat= -p "$p") in Z*|'') ;; *) echo "$p" ;; esac   # (zombies are dead already)
+  done
+}
+ar_stop() {   # ar_stop SID: TERM, and KILL after the grace for what is left
+  for p in $(ar_left "$1"); do /usr/bin/kill -s CONT "$p" 2>/dev/null; done
+  /usr/bin/kill -s TERM -- "-$1" 2>/dev/null
+  for p in $(ar_left "$1"); do /usr/bin/kill -s TERM "$p" 2>/dev/null; done
+  i=$(( ${ARGUS_KILL_GRACE:-10} * 10 ))
+  while [ "$i" -gt 0 ] && [ -n "$(ar_left "$1")" ]; do sleep 0.1; i=$((i - 1)); done
+  [ -n "$(ar_left "$1")" ] || return 0
+  echo "argus-remote-run: $ar_id: killing what outlived SIGTERM: $(ar_left "$1" | tr '\n' ' ')" >&2
+  for p in $(ar_left "$1"); do /usr/bin/kill -s KILL "$p" 2>/dev/null; done
 }
 ( cat <&3 >/dev/null
   g=$(cat "$ar_r/$ar_id.pgid" 2>/dev/null) || exit 0
   : > "$ar_r/$ar_id.stop"
-  ar_sig CONT "$g"
-  ar_sig TERM "$g"
-  i=$(( ${ARGUS_KILL_GRACE:-10} * 10 ))
-  while [ "$i" -gt 0 ] && [ -n "$(ar_left "$g")" ]; do sleep 0.1; i=$((i - 1)); done
-  [ -n "$(ar_left "$g")" ] || exit 0
-  echo "argus-remote-run: $ar_id: killing what outlived SIGTERM: $(ar_left "$g" | tr '\n' ' ')" >&2
-  ar_sig KILL "$g" ) >/dev/null &
+  ar_stop "$g" ) >/dev/null &
 ar_w=$!
 exec 3<&-
+ar_g=$(cat "$ar_r/$ar_id.pgid" 2>/dev/null)
 wait "$ar_j"; ar_rc=$?
+[ -n "$ar_g" ] || ar_g=$(cat "$ar_r/$ar_id.pgid" 2>/dev/null)
 # a stop under way is seen through, so nothing of the job outlives this
-if [ -e "$ar_r/$ar_id.stop" ]; then wait "$ar_w"; else kill "$ar_w" 2>/dev/null; fi
+if [ -e "$ar_r/$ar_id.stop" ]; then wait "$ar_w"; else
+  kill "$ar_w" 2>/dev/null
+  # what the job left running: time to end by itself, then stopped (or kept, if asked)
+  if [ -n "$ar_g" ] && [ -n "$(ar_left "$ar_g")" ]; then
+    i=$(( ${ARGUS_TIDY:-2} * 10 ))
+    while [ "$i" -gt 0 ] && [ -n "$(ar_left "$ar_g")" ]; do sleep 0.1; i=$((i - 1)); done
+    ar_rest=$(ar_left "$ar_g" | tr '\n' ' ' | sed 's/ $//')
+    if [ -n "$ar_rest" ]; then
+      ar_names=$(for p in $ar_rest; do ps -o comm= -p "$p"; done | sort -u | tr '\n' ',' | sed 's/,$//; s/,/, /g')
+      if [ "${ARGUS_LEAVE_RUNNING:-}" = 1 ]; then
+        echo "argus-remote-run: $ar_id: left running ($ar_names; $ar_rest): kept (--leave-running)" >&2
+      else
+        echo "argus-remote-run: $ar_id: left running ($ar_names; $ar_rest): stopping them" >&2
+        ar_stop "$ar_g"
+      fi
+    fi
+  fi
+fi
 rm -f "$ar_r/$ar_id.pgid" "$ar_r/$ar_id.stop"
 exit $ar_rc

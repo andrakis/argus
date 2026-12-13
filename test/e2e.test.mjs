@@ -186,6 +186,49 @@ test('a stop on another host kills what is left of the job there too', async () 
   assert.equal(ended(j.id).state, 'cancelled');
 });
 
+const pidIn = (d, f) => Number(fs.readFileSync(path.join(d, f), 'utf8'));
+const gone = pid => { try { process.kill(pid, 0); return false; } catch { return true; } };
+
+test('what a job leaves running when it ends is stopped, even outside its session, and noted', async () => {
+  const d = dir('t4d');
+  // one left in its session, one in a session of its own (as a daemon would be)
+  const r = await cli(['run', '--dir', d, '--', 'sh', '-c', 'sleep 61 & echo $! > a; setsid sleep 62 & echo $! > b; exit 4']);
+  assert.equal(r.code, 4, 'its own status, still');
+  assert.match(r.err, /left 2 running \(sleep; \d+ \d+\): stopping them/);
+  assert.ok(gone(pidIn(d, 'a')) && gone(pidIn(d, 'b')), 'both are gone by the time the job is reported ended');
+  const j = coord.recent.find(x => x.dir === d);
+  assert.equal(j.rc, 4);
+  assert.match(j.note, /^left 2 running \(sleep; .*\), stopped$/);
+});
+
+test('--leave-running keeps what the job leaves running, and notes it', async () => {
+  const d = dir('t4e');
+  const r = await cli(['run', '--leave-running', '--dir', d, '--', 'sh', '-c', 'sleep 63 & echo $! > a']);
+  assert.equal(r.code, 0, r.err);
+  const pid = pidIn(d, 'a');
+  try {
+    assert.ok(!gone(pid), 'it lives on');
+    assert.match(r.err, /left 1 running \(sleep; \d+\): left running \(--leave-running\)/);
+    assert.match(coord.recent.find(x => x.dir === d).note, /, kept$/);
+  } finally { try { process.kill(pid, 'SIGKILL'); } catch {} }
+});
+
+test('a job that leaves nothing running ends at once, with no note', async () => {
+  const d = dir('t4f');
+  const r = await cli(['run', '--dir', d, '--', 'sh', '-c', 'sleep 0.2 & wait']);
+  assert.equal(r.code, 0, r.err);
+  assert.ok(r.ms < 1800, `took ${r.ms} ms`);
+  assert.equal(coord.recent.find(x => x.dir === d).note, null);
+});
+
+test('what a job on another host leaves running is stopped there too', async () => {
+  const d = dir('t4g');
+  const r = await cli(['run', '--remote-ok', '--host', 'vm', '--dir', d, '--', 'sh', '-c', 'sleep 64 & echo $! > a; setsid sleep 65 & echo $! > b; exit 5']);
+  assert.equal(r.code, 5, r.err);
+  assert.match(r.err, /argus-remote-run: \S+: left running \(sleep; \d+ \d+\): stopping them/);
+  assert.ok(gone(pidIn(d, 'a')) && gone(pidIn(d, 'b')), 'both are gone by the time the job is reported ended');
+});
+
 test('a resource has one holder at a time; a hold lasts until released', async () => {
   const h = await cli(['hold', 'chrome', '--for', '1m']);
   assert.equal(h.code, 0, h.err);
