@@ -7,6 +7,7 @@ import { fileLocks, lockHolders } from '../lib/procs.mjs';
 
 const LIVE = new Set(['waiting', 'granted', 'running']);
 const FRESH_MS = 20000;
+const HIST = 120;               // CPU readings kept a host for the page: 10 minutes at the agent's 5 s
 export const SLOW_KINDS = ['cpu', 'network'];
 
 // a list of 'cpu' / 'network' (a string with commas will do)
@@ -338,6 +339,11 @@ export class Coordinator {
     if (!h) throw new Error(`no such host: ${name}`);
     h.report = rep;
     h.reportAt = this.now();
+    // the last few minutes of how busy it was, for the page's graph
+    if (rep.cpus && rep.busy != null) {
+      (h.hist ||= []).push(Math.round(rep.busy / rep.cpus * 1000) / 1000);
+      if (h.hist.length > HIST) h.hist.splice(0, h.hist.length - HIST);
+    }
     for (const r of rep.runs || []) {
       const j = this.jobs.get(r.id);
       if (j && j.host === name && r.sid && j.sid !== r.sid) { j.sid = r.sid; }
@@ -492,7 +498,7 @@ export class Coordinator {
 
   // ---- what the page and `argus status` show ---------------------------------
 
-  snapshot() {
+  snapshot({ recent = 50 } = {}) {
     const t = this.now();
     const live = [...this.jobs.values()].sort((a, b) => a.seq - b.seq);
     const sidJob = new Map();
@@ -512,6 +518,7 @@ export class Coordinator {
           argusCores: this.argusCores(hc.name), quiet: this.quiet.has(hc.name),
           heldOutside: this.heldSlots.get(hc.name) || [],
           top: (r?.top || []).map(p => ({ ...p, job: sidJob.get(`${hc.name}:${p.sid}`) || null })),
+          hist: fresh ? h.hist || [] : [],
         };
       }),
       resources: this.config.resources.map(r => ({
@@ -521,7 +528,7 @@ export class Coordinator {
         outside: this.external.get(r.name) || [],
       })),
       jobs: live.map(j => this.view(j)),
-      recent: this.recent.slice(0, 50).map(j => this.view(j)),
+      recent: this.recent.slice(0, Math.max(1, Math.min(200, Math.floor(recent) || 50))).map(j => this.view(j)),
       events: this.events.slice(-60).reverse(),
     };
   }

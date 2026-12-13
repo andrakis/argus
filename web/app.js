@@ -1,4 +1,6 @@
 // Argus's page: /api/state every 2 s, drawn with plain DOM (no innerHTML of data).
+// Two views: machines (after btop: a box a machine, then the jobs) and a timeline
+// of every slot over the last few hours.
 'use strict';
 
 const $ = s => document.querySelector(s);
@@ -12,9 +14,10 @@ function h(tag, attrs, ...kids) {
     else if (k === 'class') e.className = v;
     else e.setAttribute(k, v === true ? '' : v);
   }
-  for (const c of kids.flat()) if (c != null && c !== false) e.append(c instanceof Node ? c : String(c));
+  for (const c of kids.flat(Infinity)) if (c != null && c !== false) e.append(c instanceof Node ? c : String(c));
   return e;
 }
+const sp = (cls, ...kids) => h('span', { class: cls }, ...kids);
 
 function age(sec) {
   sec = Math.max(0, Math.floor(sec));
@@ -22,8 +25,10 @@ function age(sec) {
   const hh = Math.floor(sec / 3600), mm = Math.floor(sec % 3600 / 60);
   return hh ? `${hh}h${String(mm).padStart(2, '0')}m` : `${mm}m`;
 }
-const clock = ms => new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+const hm = ms => new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+const hms = ms => new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' });
 const gb = b => (b / 2 ** 30).toFixed(1);
+const clamp = (v, a = 0, b = 1) => Math.max(a, Math.min(b, v));
 
 async function api(method, path, body) {
   const r = await fetch(path, { method, headers: body ? { 'content-type': 'application/json' } : {}, body: body ? JSON.stringify(body) : undefined });
@@ -42,7 +47,7 @@ const LOGIN_MSG = {
 async function showLogin() {
   if (!$('#login').hidden) return;
   $('#login').hidden = false;
-  for (const s of document.querySelectorAll('section')) s.hidden = true;
+  for (const v of document.querySelectorAll('.view')) v.hidden = true;
   $('#logout').hidden = true;
   const { password } = await fetch('/api/login').then(r => r.json()).catch(() => ({}));
   $('#pwform').hidden = !password;
@@ -52,125 +57,364 @@ async function showLogin() {
   if (password) $('#password').focus();
 }
 
-// note: a line under it (an ended job's, e.g. what it left running)
-function cmdCell(j, note) {
-  const text = j.kind === 'hold' ? `hold ${j.needs.join(', ')}` : (j.argv || []).join(' ');
-  return h('td', { class: 'cmd', title: text },
-    j.project ? h('span', { class: 'proj' }, j.project) : null,
-    text.length > 160 ? text.slice(0, 157) + '…' : text,
-    j.label ? h('span', { class: 'dir' }, ` (${j.label})`) : null,
-    j.needs.length && j.kind !== 'hold' ? h('span', { class: 'dir' }, ` needs ${j.needs.join(', ')}`) : null,
-    note ? h('div', { class: 'why' }, note) : null);
+// ---- pieces both views use ----------------------------------------------
+
+// btop's colours: green, then yellow, then red
+const STOPS = [[0x77, 0xca, 0x9b], [0xcb, 0xc0, 0x6c], [0xdc, 0x4c, 0x4c]];
+function grad(t) {
+  t = clamp(t); const seg = t < .5 ? 0 : 1, u = t < .5 ? t * 2 : (t - .5) * 2;
+  const a = STOPS[seg], b = STOPS[seg + 1];
+  return `rgb(${a.map((x, i) => Math.round(x + (b[i] - x) * u)).join(',')})`;
+}
+// a row of n cells, filled to v (0..1); coloured along the gradient, or all one colour
+function meter(v, n, color) {
+  const f = Math.round(clamp(v ?? 0) * n);
+  return sp('meter', Array.from({ length: n }, (_, i) =>
+    h('span', { style: { color: i < f ? color || grad(i / (n - 1)) : 'var(--faint)' } }, '■')));
+}
+// an area graph in braille: two samples a character, four dots a row; null is no sample
+function braille(vals, w, rows) {
+  const H = rows * 4, out = [];
+  for (let r = 0; r < rows; r++) {
+    let line = '';
+    for (let c = 0; c < w; c++) {
+      let code = 0;
+      for (let k = 0; k < 2; k++) {
+        const v = vals[c * 2 + k];
+        if (v == null) continue;
+        const f = Math.max(1, Math.round(clamp(v) * H));   // a dot at the foot even when idle
+        for (let d = 0; d < 4; d++) {
+          if (H - 1 - (r * 4 + d) < f) code |= k === 0 ? [0x01, 0x02, 0x04, 0x40][d] : [0x08, 0x10, 0x20, 0x80][d];
+        }
+      }
+      line += String.fromCharCode(0x2800 + code);
+    }
+    out.push(h('div', { style: { color: grad(1 - r / Math.max(1, rows - 1)) } }, line));
+  }
+  return out;
+}
+// how wide one braille character is here, to fit a graph to its box
+let brailleW = 0;
+function charWidth() {
+  if (brailleW) return brailleW;
+  const probe = h('span', { style: { position: 'absolute', visibility: 'hidden', whiteSpace: 'pre' } }, '⣿'.repeat(40));
+  document.body.append(probe);
+  const w = probe.getBoundingClientRect().width / 40;
+  probe.remove();
+  if (w > 0) brailleW = w;
+  return w || 8;
 }
 
-function bar(parts) {
-  return h('div', { class: 'bar' }, parts.map(([cls, from, width, title]) =>
-    h('span', { class: cls, title, style: { left: `${Math.max(0, from) * 100}%`, width: `${Math.max(0, Math.min(1, width)) * 100}%` } })));
+const LONG = 30 * 60;   // a run over 30 minutes is worth a look, whatever its usual time
+const cmdOf = j => j.kind === 'hold' ? `hold ${j.needs.join(', ')}` : (j.label || (j.argv || []).join(' '));
+const fullCmd = j => [j.kind === 'hold' ? `hold ${j.needs.join(', ')}` : (j.argv || []).join(' '),
+  j.label ? `(${j.label})` : '', j.needs.length && j.kind !== 'hold' ? `needs ${j.needs.join(', ')}` : '', j.dir || ''].filter(Boolean).join('\n');
+const dirOf = j => (j.dir || '').split('/').filter(Boolean).slice(-1)[0] || '';
+function cmdText(j) {
+  return [j.project ? sp('proj', `${j.project} `) : null, cmdOf(j),
+    j.needs.length && j.kind !== 'hold' ? sp('dim', ` needs ${j.needs.join(', ')}`) : null];
 }
 
-function hostCard(hst, s) {
-  const jobs = s.jobs.filter(j => j.host === hst.name && j.state !== 'waiting');
+let NOW = Date.now();
+const elapsed = j => (NOW - (j.startedAt || j.grantedAt || NOW)) / 1000;
+// how a running job stands against its usual time, and against the 30-minute line
+function pace(j) {
+  const e = elapsed(j), t = j.typical, ratio = t ? e / t : null;
+  const level = j.kind === 'hold' ? 0 : e > LONG || (ratio && ratio > 2) ? 2 : ratio && ratio > 1.2 ? 1 : 0;
+  return { e, t, ratio, level, fill: t ? clamp(e / t) : clamp(e / LONG) };
+}
+const LEVEL_CLS = ['ok', 'wn', 'bad'], LEVEL_COL = ['var(--g0)', 'var(--warn)', 'var(--g2)'];
+function paceCell(j, n) {
+  const p = pace(j);
+  const what = j.kind === 'hold' ? (j.expiresAt ? `until ${hm(j.expiresAt)}` : 'held')
+    : p.t ? (p.ratio > 1.2 ? `${p.ratio.toFixed(1)}× usual` : `of ~${age(p.t)}`) : 'no history';
+  return [sp(['', 'wn', 'bad'][p.level], age(p.e).padStart(6)), ' ', meter(p.fill, n, LEVEL_COL[p.level]), ' ', sp('dim', what)];
+}
+function result(j) {
+  if (j.state === 'done') return j.rc === 0 || j.rc == null ? ['ok', '✓ done'] : ['bad', `✗ ${j.rc}`];
+  return j.state === 'cancelled' ? ['wn', '− cancelled'] : ['bad', `✗ ${j.state}`];
+}
+function hostInfo(hst) {
   const down = !hst.fresh && !hst.main;
-  const state = hst.state !== 'active' ? hst.state : hst.quiet ? 'quiet' : down ? 'down' : 'active';
-  const label = { active: 'active', drain: 'drained', pause: 'paused', quiet: 'kept quiet', down: 'not reporting' }[state];
-  const cpus = hst.cpus || 1;
-  const argus = Math.min(hst.argusCores, hst.busy ?? 0);
-  const outside = Math.max(0, (hst.busy ?? 0) - hst.argusCores);
-  const used = new Map(jobs.filter(j => j.slot).map(j => [j.slotIndex, j]));
+  const st = hst.state !== 'active' ? hst.state : hst.quiet ? 'quiet' : down ? 'down' : 'active';
+  const label = { active: 'active', drain: 'drained', pause: 'paused', quiet: 'kept quiet', down: 'not reporting' }[st];
   const memUsed = hst.mem ? hst.mem.total - hst.mem.available : 0;
-  const tops = (hst.top || []).filter(p => p.cpu >= 0.2).slice(0, 4);
-  return h('div', { class: `card${down ? ' off' : ''}` },
-    h('h3', {}, hst.name, h('span', { class: `pill ${state}` }, label), hst.main ? h('span', { class: 'pill' }, 'main') : null,
-      (hst.slow || []).map(k => h('span', { class: 'pill slow', title: `jobs marked --heavy ${k} go elsewhere` }, `slow ${k}`))),
-    h('div', { class: 'row' }, h('b', {}, 'Slots'), h('div', { class: 'slots' },
-      Array.from({ length: hst.slots }, (_, i) => {
-        const j = used.get(i), old = !j && hst.heldOutside.includes(i);
-        return h('div', { class: `slot${j ? ' used' : old ? ' old' : ''}`, title: j ? `${j.id}: ${(j.argv || []).join(' ')}` : old ? 'held outside Argus (an older lock script)' : 'free' });
-      })), h('span', {}, `${hst.cores} processors each`)),
-    h('div', { class: 'row' }, h('b', {}, 'CPU'),
-      bar([['argus', 0, argus / cpus, `Argus jobs: ${argus.toFixed(1)}`], ['outside', argus / cpus, outside / cpus, `outside Argus: ${outside.toFixed(1)}`]]),
-      h('span', {}, hst.busy != null ? `${hst.busy.toFixed(1)} / ${cpus}` : '?')),
-    hst.cpuModel ? h('div', { class: 'row model' }, h('b', {}, ''), h('span', { title: 'the processor' }, hst.cpuModel)) : null,
-    h('div', { class: 'row' }, h('b', {}, 'Memory'),
-      bar([['mem', 0, hst.mem ? memUsed / hst.mem.total : 0]]),
-      h('span', {}, hst.mem ? `${gb(memUsed)} / ${gb(hst.mem.total)} GB` : '?')),
-    h('div', { class: 'row' }, h('b', {}, 'Load'), h('span', {}, hst.load ? hst.load.join('  ') : '?'),
-      hst.disk ? h('span', {}, ` · disk ${gb(hst.disk.free)} GB free`) : null,
-      hst.mountsOk === false ? h('span', { class: 'outside-use' }, ' · shares not mounted') : null),
-    // always four lines tall, so the buttons below stay where they are as jobs come and go
-    h('div', { class: 'top' }, tops.length ? tops.map(p => {
-      const j = p.job && s.jobs.find(x => x.id === p.job);
-      const jobCmd = j ? (j.label || (j.argv || []).join(' ')) : '';
-      // an older agent sends no short name: the program's own name, at least
-      const short = p.short || (p.cmd.split(' ')[0].split('/').pop() || p.cmd);
-      return h('div', { class: p.job ? '' : 'o', title: [jobCmd && `${p.job}: ${jobCmd}`, p.cmd, p.cwd].filter(Boolean).join('\n') },
-        `${p.cpu.toFixed(1)}  ${p.job ? p.job : 'outside'}  `, h('b', {}, short),
-        jobCmd && jobCmd !== short ? h('span', { class: 'jobcmd' }, `  ${j.project ? `[${j.project}] ` : ''}${jobCmd}`) : null);
-    }) : h('div', { class: 'idle' }, 'nothing busy')),
-    h('div', { class: 'actions' },
-      hst.state !== 'active' ? h('button', { onclick: () => act('POST', `/api/hosts/${hst.name}/state`, { state: 'active' }) }, 'Resume') : null,
-      hst.state === 'active' ? h('button', { onclick: () => act('POST', `/api/hosts/${hst.name}/state`, { state: 'drain' }), title: 'take no new jobs; running ones finish' }, 'Drain') : null,
-      hst.state !== 'pause' ? h('button', { class: 'danger', onclick: () => act('POST', `/api/hosts/${hst.name}/state`, { state: 'pause' }), title: 'take no new jobs, and stop the running ones until resumed' }, 'Pause') : null));
+  return {
+    down, cls: { drain: 'drained', pause: 'paused' }[st] || st,
+    label: down && hst.state !== 'active' ? `${label}, not reporting` : label,
+    cpu: hst.busy != null && hst.cpus ? hst.busy / hst.cpus : null,
+    mem: hst.mem ? memUsed / hst.mem.total : null, memUsed,
+    disk: hst.disk ? 1 - hst.disk.free / hst.disk.total : null,
+  };
 }
+function doneTable(s, n) {
+  if (!s.recent.length) return h('div', { class: 'empty' }, 'nothing yet');
+  return h('table', {},
+    h('colgroup', {}, ['7ch', '12ch', '7ch', '10ch', '6ch', ''].map(w => h('col', { style: w ? { width: w } : {} }))),
+    h('tr', {}, ['job', 'how', 'took', 'where', 'ended', 'command'].map(t => h('th', {}, t))),
+    s.recent.slice(0, n).map(j => {
+      const [c, t] = result(j), took = j.startedAt && j.endedAt ? (j.endedAt - j.startedAt) / 1000 : null;
+      return h('tr', {}, h('td', {}, j.id), h('td', { class: c }, t),
+        h('td', { class: took > LONG ? 'bad' : '' }, took != null ? age(took) : '–'),
+        h('td', {}, j.host || '–', j.slotIndex != null ? sp('dim', `·${j.slotIndex}`) : null),
+        h('td', { class: 'dim' }, j.endedAt ? hm(j.endedAt) : ''),
+        h('td', { title: fullCmd(j) }, cmdText(j), j.note ? h('div', { class: 'sub ln wn' }, j.note) : null));
+    }));
+}
+const logList = (s, n) => s.events.slice(0, n).map(e => h('div', { class: 'ln', title: e.text }, sp('dim', hms(e.at)), ' ', e.text));
+
+// ---- the machines view ------------------------------------------------------
+
+function slotChips(hst, run) {
+  return Array.from({ length: hst.slots }, (_, k) => {
+    const j = run.find(r => r.host === hst.name && r.slotIndex === k);
+    if (j) return [sp(LEVEL_CLS[pace(j).level], `[${j.id}]`), ' '];
+    return hst.heldOutside.includes(k) ? [h('span', { class: 'wn', title: 'held outside Argus (an older lock script)' }, '[held]'), ' '] : [sp('dim', '[free]'), ' '];
+  });
+}
+
+function hostBox(hst, i, s, run) {
+  const x = hostInfo(hst);
+  const tags = [h('span', { class: `tag ${x.cls}` }, x.label), hst.main ? sp('dim', ' main') : null,
+    (hst.slow || []).map(k => h('span', { class: 'wn', title: `jobs marked --heavy ${k} go elsewhere` }, ` slow ${k}`)),
+    hst.copy ? h('span', { class: 'dim', title: 'its jobs work on a copy of the folder' }, ' copies') : null];
+  const tops = (hst.top || []).filter(p => p.cpu >= 0.2).slice(0, 3).map(p => {
+    const j = p.job && s.jobs.find(q => q.id === p.job);
+    const short = p.short || (p.cmd.split(' ')[0].split('/').pop() || p.cmd);
+    return h('div', { class: 'ln', title: [j && `${p.job}: ${cmdOf(j)}`, p.cmd, p.cwd].filter(Boolean).join('\n') },
+      sp('dim', p.cpu.toFixed(1).padStart(4)), ' ', p.job ? sp('inf', p.job) : sp('wn', 'other'), ' ', short,
+      j && cmdOf(j) !== short ? sp('dim', `  ${cmdOf(j)}`) : null);
+  });
+  while (tops.length < 3) tops.push(h('div', { class: 'ln dim' }, tops.length ? ' ' : 'nothing busy'));
+  const graph = h('div', { class: 'graph', 'data-host': hst.name });
+  const body = x.down ? [
+    graph,
+    h('div', { class: 'ln' }, sp('lbl', 'slots'), slotChips(hst, run)),
+    h('div', { class: 'ln dim' }, 'no report lately: its agent or the machine is off'),
+    h('div', {}, ' '), h('div', {}, ' '), h('div', { class: 'procs' }, tops.map(() => h('div', {}, ' '))),
+  ] : [
+    h('div', { class: 'ln' }, sp('lbl', 'cpu'), sp('t', hst.busy.toFixed(1)), sp('dim', `/${hst.cpus}`), '  ', h('span', { class: 'dim', title: 'the processor' }, hst.cpuModel || '')),
+    graph,
+    h('div', { title: `${hst.slots} slots, ${hst.cores} processors each` }, sp('lbl', 'slots'), sp('slotset', slotChips(hst, run))),
+    h('div', { class: 'ln' }, sp('lbl', 'cpu'), meter(x.cpu, 16), ' ', sp('t', `${Math.round(x.cpu * 100)}%`.padStart(4)), ' ',
+      h('span', { class: 'dim', title: 'processors busy outside Argus' }, `${Math.max(0, hst.busy - hst.argusCores).toFixed(1)} other`)),
+    h('div', { class: 'ln' }, sp('lbl', 'mem'), meter(x.mem, 16), ' ', hst.mem ? [sp('t', gb(x.memUsed)), sp('dim', `/${gb(hst.mem.total)}G`)] : '?'),
+    h('div', { class: 'ln' }, sp('lbl', 'disk'), hst.disk ? [meter(x.disk, 16), ' ', sp(x.disk > .9 ? 'bad' : 't', `${gb(hst.disk.free)}G`), sp('dim', ' free')] : sp('dim', '–'),
+      hst.mountsOk === false ? sp('bad', ' shares not mounted') : null),
+    h('div', { class: 'ln' }, sp('lbl', 'load'), (hst.load || []).map(l => [sp(l > hst.cpus ? 'bad' : l > hst.cpus * .7 ? 'wn' : 't', l.toFixed(2)), ' ']),
+      hst.uptime ? sp('dim', `· up ${age(hst.uptime)}`) : null),
+    h('div', { class: 'procs' }, tops),
+  ];
+  const post = state => () => act('POST', `/api/hosts/${hst.name}/state`, { state });
+  const keys = h('div', { class: 'bb' },
+    hst.state !== 'active' ? h('button', { onclick: post('active'), title: 'take jobs again' }, 'resume') : null,
+    hst.state === 'active' ? h('button', { onclick: post('drain'), title: 'take no new jobs; running ones finish' }, 'drain') : null,
+    hst.state !== 'pause' ? h('button', { class: 'danger', onclick: post('pause'), title: 'take no new jobs, and stop the running ones until resumed' }, 'pause') : null);
+  return h('section', { class: `box mach${x.down ? ' off' : ''}` },
+    h('div', { class: 'bt' }, hst.name), h('div', { class: 'br' }, tags), body, keys);
+}
+
+// fit each machine's graph to its box: the newest samples at the right
+function drawGraphs(s) {
+  const cw = charWidth();
+  for (const g of document.querySelectorAll('#hosts .graph')) {
+    const hst = s.hosts.find(x => x.name === g.dataset.host);
+    const cols = Math.max(8, Math.floor(g.clientWidth / cw));
+    const hist = hst && (hst.fresh || hst.main) ? (hst.hist || []).slice(-cols * 2) : [];
+    const vals = new Array(cols * 2 - hist.length).fill(null).concat(hist);
+    g.replaceChildren(...braille(vals, cols, 3));
+  }
+}
+
+function runningTable(s, run) {
+  if (!run.length) return h('div', { class: 'empty' }, 'nothing running');
+  return h('table', {},
+    h('colgroup', {}, ['2ch', '7ch', '10ch', '30ch', '', '12ch', '9ch'].map(w => h('col', { style: w ? { width: w } : {} }))),
+    h('tr', {}, ['', 'job', 'where', 'for', 'command', 'folder', ''].map(t => h('th', {}, t))),
+    run.map(j => {
+      const p = pace(j);
+      return h('tr', { class: p.level === 2 ? 'alarm' : '' },
+        h('td', { title: p.level === 2 ? 'over 30 minutes, or twice its usual time' : '' }, p.level === 2 ? '◆' : ''),
+        h('td', { class: 't' }, j.id),
+        h('td', {}, j.host || '–', j.slotIndex != null ? sp('dim', `·${j.slotIndex}`) : null),
+        h('td', {}, paceCell(j, 10)),
+        h('td', { title: fullCmd(j) }, j.stop ? h('span', { class: 'tag paused' }, 'stopped') : null, j.cancel ? h('span', { class: 'tag quiet' }, 'cancelling') : null,
+          j.stop || j.cancel ? ' ' : null, cmdText(j)),
+        h('td', { class: 'dim', title: j.dir || '' }, dirOf(j)),
+        h('td', { class: 'acts' }, h('button', { class: 'danger',
+          onclick: () => confirm(`${j.kind === 'hold' ? 'Release' : 'Cancel'} ${j.id}?`) && act('POST', `/api/jobs/${j.id}/${j.kind === 'hold' ? 'release' : 'cancel'}`) },
+        j.kind === 'hold' ? 'release' : 'cancel')));
+    }));
+}
+
+function waitingTable(s, wait) {
+  if (!wait.length) return h('div', { class: 'empty' }, 'nothing waiting');
+  return h('table', {},
+    h('colgroup', {}, ['3ch', '7ch', '7ch', '', '19ch'].map(w => h('col', { style: w ? { width: w } : {} }))),
+    h('tr', {}, ['#', 'job', 'waited', 'command / why', ''].map(t => h('th', {}, t))),
+    wait.map(j => {
+      const waited = (NOW - j.createdAt) / 1000;
+      const sel = h('select', {
+        title: 'run it only on this host',
+        onchange: e => { const host = e.target.value; e.target.blur(); if (host) act('POST', `/api/jobs/${j.id}/move`, { host }); },
+        onkeydown: e => { if (e.key === 'Escape') e.target.blur(); },
+      },
+      h('option', { value: '' }, j.movedTo ? `on ${j.movedTo}` : 'move to…'),
+      s.hosts.filter(x => x.name !== j.movedTo).map(x => h('option', { value: x.name }, `${x.name} (${x.busy != null ? x.busy.toFixed(1) : '?'}/${x.cpus || '?'} busy)`)));
+      return h('tr', {},
+        h('td', { class: 'hi' }, j.position ?? ''), h('td', { class: 't' }, j.id),
+        h('td', { class: waited > LONG ? 'wn' : '' }, age(waited)),
+        h('td', { title: `${fullCmd(j)}\n${j.reason || ''}` }, cmdText(j),
+          h('div', { class: 'sub ln' }, j.reason || '', j.typical ? ` · usually ${age(j.typical)}` : '')),
+        h('td', { class: 'acts' }, sel, ' ', h('button', { class: 'danger', title: 'cancel', onclick: () => act('POST', `/api/jobs/${j.id}/cancel`) }, '✕')));
+    }));
+}
+
+function resourceList(s) {
+  if (!s.resources.length) return h('div', { class: 'empty' }, 'none configured');
+  return h('div', { class: 'res-list' }, s.resources.map(r => {
+    const up = !r.answer || r.answer.up;
+    const where = r.host ? `${r.host}${r.port ? `:${r.port}` : ''}` : 'any host';
+    const title = [r.about, `reached at ${where}`, r.answer ? (r.answer.up ? `answers: ${r.answer.browser}` : `does not answer: ${r.answer.why}`) : null,
+      r.quiet.length ? `keeps ${r.quiet.join(', ')} quiet (${r.onBusy})` : null].filter(Boolean).join('\n');
+    const holders = r.holders.map(id => {
+      const j = s.jobs.find(x => x.id === id);
+      return [sp('wn', `● ${id}`), j?.startedAt ? sp('dim', ` ${age((NOW - j.startedAt) / 1000)}`) : null,
+        j?.expiresAt ? sp('dim', ` until ${hm(j.expiresAt)}`) : null,
+        j?.kind === 'hold' ? h('button', { onclick: () => act('POST', `/api/jobs/${id}/release`) }, 'release') : null, ' '];
+    });
+    return h('span', { title },
+      sp('t', r.name), ' ',
+      !up ? sp('bad', `✗ ${r.answer.why}`) : null,
+      up && !r.holders.length && !r.outside.length ? sp('ok', '● free') : null,
+      holders,
+      r.outside.map(u => h('span', { class: 'bad', title: `${u.cmd}\n${u.cwd}` }, `● outside Argus: pid ${u.pid} `)),
+      r.runsOn ? sp('dim', ` ${r.runsOn}`) : null);
+  }));
+}
+
+function renderMachines(s, run, wait) {
+  $('#hosts').replaceChildren(...s.hosts.map((x, i) => hostBox(x, i, s, run)));
+  drawGraphs(s);
+  const alarms = run.filter(j => pace(j).level === 2).length;
+  $('#run-right').replaceChildren(h('span', {}, String(run.length), alarms ? sp('bad', ` · ◆ ${alarms} over 30m or 2× usual`) : null));
+  $('#running').replaceChildren(runningTable(s, run));
+  $('#wait-right').textContent = wait.length;
+  if (!menuInUse()) $('#waiting').replaceChildren(waitingTable(s, wait));
+  $('#resources').replaceChildren(resourceList(s));
+  $('#recent').replaceChildren(doneTable(s, 15));
+  $('#events').replaceChildren(...logList(s, 60));
+}
+
+// ---- the timeline view ----------------------------------------------------
+
+function hostStrip(s, run) {
+  return s.hosts.map(hst => {
+    const x = hostInfo(hst);
+    if (x.down) return h('div', { class: 'ln off' }, sp('strip-name', hst.name), h('span', { class: `tag ${x.cls}` }, x.label));
+    const slots = Array.from({ length: hst.slots }, (_, k) => {
+      const j = run.find(r => r.host === hst.name && r.slotIndex === k);
+      return h('span', { style: { color: j ? LEVEL_COL[pace(j).level] : 'var(--faint)' }, title: j ? `${j.id}: ${cmdOf(j)}` : 'free' }, '▮');
+    });
+    return h('div', { class: 'ln' }, sp('strip-name', hst.name), slots, ' ',
+      x.cls !== 'active' ? [h('span', { class: `tag ${x.cls}` }, x.label), ' '] : null,
+      sp('dim', 'cpu '), meter(x.cpu, 14), ' ', sp('t', hst.busy.toFixed(1)), sp('dim', `/${hst.cpus}`), '  ',
+      sp('dim', 'mem '), meter(x.mem, 10), '  ',
+      sp('dim', 'disk '), hst.disk ? [meter(x.disk, 10), ' ', sp(x.disk > .9 ? 'bad' : '', `${gb(hst.disk.free)}G free`)] : '–',
+      (hst.slow || []).map(k => sp('wn', ` slow ${k}`)));
+  });
+}
+
+function renderTimeline(s, run, wait) {
+  $('#strip').replaceChildren(...hostStrip(s, run));
+  const AHEAD = 30 * 60e3;
+  let t0 = NOW - 4 * 3600e3;
+  // the page is sent the last 200 ended jobs (50 before the first refresh in this view):
+  // start no earlier than they reach back, so a quiet stretch on the left is really quiet
+  if (s.recent.length >= 50) { const oldest = s.recent[s.recent.length - 1]; if (oldest.endedAt) t0 = Math.max(t0, oldest.endedAt); }
+  const t1 = NOW + AHEAD, span = t1 - t0;
+  const X = t => `${clamp((t - t0) / span) * 100}%`;
+  const W = (a, b) => `${clamp((Math.min(b, t1) - Math.max(a, t0)) / span) * 100}%`;
+  const bar = (cls, a, b, title, text) => h('div', { class: `jb ${cls}`, style: { left: X(a), width: W(a, b) }, title }, text || '');
+
+  const lanes = [];
+  for (const hst of s.hosts) for (let k = 0; k < hst.slots; k++) lanes.push({ host: hst.name, k, off: hostInfo(hst).down });
+  const bars = lane => {
+    const out = [];
+    for (const j of s.recent) {
+      if (j.host !== lane.host || j.slotIndex !== lane.k || !j.startedAt || !j.endedAt || j.endedAt < t0) continue;
+      const [c, how] = result(j), cls = c === 'ok' ? 'ok' : c === 'wn' ? 'cxl' : 'fail';
+      const lim = j.startedAt + LONG * 1000;
+      const tip = `${j.id} ${how} after ${age((j.endedAt - j.startedAt) / 1000)}, ended ${hm(j.endedAt)}\n${fullCmd(j)}`;
+      out.push(bar(cls, j.startedAt, Math.min(j.endedAt, lim), tip, `${j.id} ${cmdOf(j)}`));
+      if (j.endedAt > lim) out.push(bar('over', lim, j.endedAt, `${tip}\n${age((j.endedAt - lim) / 1000)} past 30 minutes`));
+    }
+    for (const j of run) {
+      if (j.host !== lane.host || j.slotIndex !== lane.k) continue;
+      const st = j.startedAt || j.grantedAt, p = pace(j), due = j.typical ? st + j.typical * 1000 : null;
+      const tip = `${j.id} running ${age(p.e)}${j.typical ? `, usually ${age(j.typical)}` : ''}\n${fullCmd(j)}`;
+      if (due && due > NOW) out.push(bar('due', NOW, due, `usually ends about ${hm(due)}`));
+      // the red tail starts where the job turns ◆: 30 minutes in, or at twice its usual time
+      const twice = j.typical ? st + 2 * j.typical * 1000 : Infinity, cut = Math.min(twice, st + LONG * 1000);
+      out.push(bar('live', st, Math.min(cut, NOW), tip, `${j.id} ${cmdOf(j)}`));
+      if (cut < NOW) out.push(bar('over', cut, NOW, `${tip}\n${age((NOW - cut) / 1000)} past ${cut === twice ? 'twice its usual time' : '30 minutes'}`, p.ratio ? `${p.ratio.toFixed(1)}×` : ''));
+    }
+    return out;
+  };
+  const ticks = [];
+  for (let t = Math.ceil(t0 / 1800e3) * 1800e3; t <= t1; t += 1800e3) ticks.push(t);
+  $('#timeline').replaceChildren(
+    h('div', { class: 'axis' }, ticks.filter(t => Math.abs(t - NOW) > span * .03).map(t => h('span', { style: { left: X(t) } }, hm(t)))),
+    h('div', { class: 'tl' },
+      h('div', { class: 'tl-grid' }, h('div', { class: 'track' }, ticks.map(t => h('div', { class: 'tick', style: { left: X(t) } })), h('div', { class: 'now', style: { left: X(NOW) } }))),
+      lanes.map(l => h('div', { class: `lane${l.off ? ' off' : ''}` }, h('div', { class: 'nm' }, h('b', {}, l.host), ` ${l.k}`), h('div', { class: 'track' }, bars(l))))),
+    h('div', { class: 'keys' }, sp('k-live', '■'), ' running  ', sp('k-ok', '■'), ' done  ', sp('k-fail', '■'), ' failed  ', sp('k-cxl', '■'), ' cancelled  ',
+      sp('bad', '▨'), ' past 30 minutes, or twice its usual time  ', sp('dim', '┆ when it usually ends')));
+  $('#tl-title').textContent = `slots, last ${age((NOW - t0) / 1000)}`;
+  const alarms = run.filter(j => pace(j).level === 2).length;
+  $('#tl-right').replaceChildren(h('span', {}, `${run.length} running`, alarms ? sp('bad', ` · ◆ ${alarms} over 30m or 2× usual`) : null));
+  $('#chips-right').textContent = wait.length;
+  $('#chips').replaceChildren(...(wait.length ? wait.map(j => h('span', { class: 'chip', title: `${fullCmd(j)}\n${j.reason || ''}` },
+    h('sup', {}, j.position ?? ''), ' ', sp('t', j.id), ' ', sp('dim', age((NOW - j.createdAt) / 1000)), ' ', cmdText(j)))
+    : [h('span', { class: 'empty' }, 'nothing waiting')]));
+  $('#recent2').replaceChildren(doneTable(s, 8));
+  $('#events2').replaceChildren(...logList(s, 40));
+}
+
+// ---- views, drawing, refreshing -------------------------------------------
+
+const VIEWS = ['machines', 'timeline'];
+let view = VIEWS.includes(location.hash.slice(1)) ? location.hash.slice(1) : localStorage.getItem('argus.view') || 'machines';
+if (!VIEWS.includes(view)) view = 'machines';
+function setView(v) {
+  if (!VIEWS.includes(v)) return;
+  view = v;
+  localStorage.setItem('argus.view', v);
+  if (location.hash.slice(1) !== v) history.replaceState(null, '', `#${v}`);
+  for (const a of document.querySelectorAll('#tabs a')) a.className = a.dataset.view === v ? 'on' : '';
+  if (last) render(last);
+  if (v === 'timeline' && last && last.recent.length < 200) refresh();
+}
+addEventListener('hashchange', () => setView(location.hash.slice(1)));
+addEventListener('keydown', e => {
+  if (e.ctrlKey || e.metaKey || e.altKey || /^(INPUT|SELECT|TEXTAREA)$/.test(document.activeElement?.tagName)) return;
+  if (e.key === '1' || e.key === '2') setView(VIEWS[+e.key - 1]);
+});
 
 function render(s) {
+  NOW = s.now;
   $('#login').hidden = true;
-  const running = s.jobs.filter(j => j.state !== 'waiting');
-  const waiting = s.jobs.filter(j => j.state === 'waiting');
-  $('#summary').textContent = `${running.length} running · ${waiting.length} waiting`;
-  $('#clock').textContent = clock(s.now);
+  const run = s.jobs.filter(j => j.state !== 'waiting');
+  const wait = s.jobs.filter(j => j.state === 'waiting').sort((a, b) => (a.position ?? 1e9) - (b.position ?? 1e9));
+  const alarms = run.filter(j => pace(j).level === 2).length;
+  $('#summary').replaceChildren(h('span', {}, sp('t', run.length), sp('dim', ' running · '), sp('t', wait.length), sp('dim', ' waiting'),
+    alarms ? sp('bad', ` · ◆ ${alarms} long`) : null, sp('dim', ' · db '), sp(s.db.ok ? 'ok' : 'bad', s.db.ok ? 'ok' : 'down')));
+  $('#clock').textContent = hms(s.now);
   $('#dberr').hidden = s.db.ok;
   $('#dberr').textContent = s.db.ok ? '' : `The database is not answering (${s.db.error}); ${s.db.queued} write(s) wait. Jobs are still placed.`;
-
-  $('#hosts').replaceChildren(...s.hosts.map(x => hostCard(x, s)));
-  $('#hosts').append(h('div', { class: 'legend' }, h('i', { style: { background: 'var(--argus)' } }), 'Argus jobs', h('i', { style: { background: 'var(--outside)' } }), 'outside Argus'));
-
-  $('#resources tbody').replaceChildren(...(s.resources.length ? s.resources.map(r => h('tr', {},
-    h('td', { title: r.about || '' }, r.name, r.about ? h('div', { class: 'dir' }, r.about) : null),
-    h('td', {}, r.runsOn || '–'),
-    h('td', {}, r.host ? `${r.host}${r.port ? `:${r.port}` : ''}` : 'any'),
-    h('td', {}, !r.answer ? h('span', { class: 'dir', title: r.port ? `add ${r.port} to cdpPorts in ${r.host}'s client.json to have it asked` : 'no port to ask' }, '–')
-      : r.answer.up ? h('span', { class: 'st-done', title: 'its /json/version answered' }, `yes, ${r.answer.browser}`)
-        : h('span', { class: 'st-failed' }, `no: ${r.answer.why}`)),
-    h('td', {}, r.quiet.length ? `${r.quiet.join(', ')} (${r.onBusy})` : '–'),
-    h('td', {},
-      r.holders.map(id => { const j = s.jobs.find(x => x.id === id); return h('div', {}, `held by ${id}${j?.startedAt ? ` for ${age((s.now - j.startedAt) / 1000)}` : ''}${j?.expiresAt ? ` until ${clock(j.expiresAt)}` : ''}`, j?.kind === 'hold' ? h('button', { onclick: () => act('POST', `/api/jobs/${id}/release`) }, 'Release') : null); }),
-      r.outside.map(u => h('div', { class: 'outside-use', title: u.cmd }, `in use outside Argus: pid ${u.pid} ${u.cmd.slice(0, 50)} (${u.cwd})`)),
-      !r.holders.length && !r.outside.length ? 'free' : null))) : [h('tr', {}, h('td', { colspan: 6, class: 'empty' }, 'none configured'))]));
-
-  $('#nrun').textContent = running.length;
-  $('#running tbody').replaceChildren(...(running.length ? running.map(j => h('tr', {},
-    h('td', {}, j.id, j.stop ? h('div', { class: 'pill pause' }, 'stopped') : null, j.cancel ? h('div', { class: 'pill drain' }, 'cancelling') : null),
-    h('td', {}, j.host, j.slotIndex != null ? ` slot ${j.slotIndex}` : ''),
-    h('td', {}, age((s.now - (j.startedAt || j.grantedAt)) / 1000), j.typical ? h('div', { class: 'dir' }, `usually ${age(j.typical)}`) : null),
-    cmdCell(j), h('td', { class: 'dir' }, j.dir || ''),
-    h('td', {}, h('button', { class: 'danger', onclick: () => confirm(`Cancel ${j.id}?`) && act('POST', `/api/jobs/${j.id}/${j.kind === 'hold' ? 'release' : 'cancel'}`) }, j.kind === 'hold' ? 'Release' : 'Cancel'))))
-    : [h('tr', {}, h('td', { colspan: 6, class: 'empty' }, 'nothing running'))]));
-
-  $('#nwait').textContent = waiting.length;
-  if (!menuInUse()) $('#waiting tbody').replaceChildren(...(waiting.length ? waiting.map(j => {
-    const sel = h('select', {
-      title: 'run it only on this host',
-      onchange: e => { const host = e.target.value; e.target.blur(); if (host) act('POST', `/api/jobs/${j.id}/move`, { host }); },
-      onkeydown: e => { if (e.key === 'Escape') e.target.blur(); },
-    },
-      h('option', { value: '' }, j.movedTo ? `on ${j.movedTo}` : 'Move to…'),
-      s.hosts.filter(x => x.name !== j.movedTo).map(x => h('option', { value: x.name }, `${x.name} (${x.busy != null ? x.busy.toFixed(1) : '?'}/${x.cpus || '?'} busy)`)));
-    return h('tr', {},
-      h('td', {}, j.position), h('td', {}, j.id), h('td', {}, age((s.now - j.createdAt) / 1000)),
-      cmdCell(j), h('td', { class: 'why' }, j.reason || ''),
-      h('td', {}, sel, ' ', h('button', { class: 'danger', onclick: () => act('POST', `/api/jobs/${j.id}/cancel`) }, 'Cancel')));
-  }) : [h('tr', {}, h('td', { colspan: 6, class: 'empty' }, 'nothing waiting'))]));
-
-  $('#recent tbody').replaceChildren(...s.recent.slice(0, 25).map(j => {
-    const how = j.state === 'done' ? (j.rc === 0 || j.rc == null ? 'done' : `status ${j.rc}`) : j.state;
-    const cls = j.state === 'done' ? (j.rc ? 'st-failed' : 'st-done') : `st-${j.state}`;
-    return h('tr', {}, h('td', {}, j.id), h('td', { class: cls }, how),
-      h('td', {}, j.startedAt && j.endedAt ? age((j.endedAt - j.startedAt) / 1000) : '–'),
-      h('td', {}, j.host || '–'), h('td', {}, j.endedAt ? clock(j.endedAt) : ''), cmdCell(j, j.note));
-  }));
-
-  $('#events').replaceChildren(...s.events.map(e => h('li', {}, h('time', {}, clock(e.at)), e.text)));
+  for (const v of VIEWS) $(`#view-${v}`).hidden = v !== view;
+  if (view === 'machines') renderMachines(s, run, wait);
+  else renderTimeline(s, run, wait);
 }
 
 // A redraw replaces the tables' rows. A native <select> that is replaced
@@ -195,15 +439,19 @@ for (const ev of ['pointerup', 'pointercancel']) addEventListener(ev, () => {
 document.addEventListener('focusout', e => {
   if (e.target.tagName === 'SELECT' && last) setTimeout(() => { if (!pressed()) render(last); });
 });
+// the graphs follow their boxes' width
+let resizeTimer;
+addEventListener('resize', () => { clearTimeout(resizeTimer); resizeTimer = setTimeout(() => { if (last && view === 'machines') drawGraphs(last); }, 150); });
 
 let timer;
 async function refresh() {
   clearTimeout(timer);
   try {
-    last = await api('GET', '/api/state');
+    last = await api('GET', view === 'timeline' ? '/api/state?recent=200' : '/api/state');
     if (pressed()) stale = true; else { stale = false; render(last); }
   } catch (e) { if (e.message !== 'not logged in') $('#summary').textContent = `no answer (${e.message})`; }
   timer = setTimeout(refresh, document.hidden ? 15000 : 2000);
 }
 document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
+setView(view);
 refresh();

@@ -66,7 +66,10 @@ function top(h, extra = []) {
   }));
   return [...procs, ...extra].sort((a, b) => b.cpu - a.cpu);
 }
-const busyOf = (h, extra = 0) => Math.round((runningOn(h).reduce((s, j) => s + Math.min(j.cores || 1, 2.4), 0) + extra) * 10) / 10;
+// a little wobble, the same each run, so the page's CPU graphs look like a machine's
+let seed = 7;
+const wobble = () => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff - 0.5;
+const busyOf = (h, extra = 0) => Math.max(0, Math.round((runningOn(h).reduce((s, j) => s + Math.min(j.cores || 1, 2.4), 0) + extra + wobble() * 1.2) * 10) / 10);
 function report() {
   coord.report('builder', {
     cpus: 12, busy: busyOf('builder', 1.1), load: [6.2, 5.8, 5.1], uptime: 864000, mountsOk: true,
@@ -125,7 +128,7 @@ coord.event({ kind: 'state', host: 'laptop', text: 'laptop: active (by me)' });
 startGranted();
 step(4);
 
-report();
+for (let i = 0; i < 100; i++) report();     // a graph's worth of readings
 live = true;
 coord.schedule();
 setInterval(() => { report(); startGranted(); coord.tick(); }, 2000);

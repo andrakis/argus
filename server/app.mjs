@@ -213,7 +213,8 @@ export function makeServer({ coord, store, auth = new Auth(store), publicUrl = n
 
   route('GET', '/api/health', () => ({ ok: true, db: !store.error, jobs: coord.jobs.size }), true);
   route('GET', '/api/login', () => ({ password: usePassword }), true);
-  route('GET', '/api/state', () => coord.snapshot());
+  // ?recent=N: that many ended jobs (50 unless asked; at most 200), for the page's timeline
+  route('GET', '/api/state', (req, p, w, url) => coord.snapshot({ recent: Number(url.searchParams.get('recent')) || 50 }));
   route('POST', '/api/jobs', async (req, p, who) => {
     const spec = await body(req);
     const j = coord.createJob(spec, spec.client?.who || who.name);
