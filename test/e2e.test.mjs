@@ -292,6 +292,23 @@ test('a folder whose old lock is held when the job is queued is waited for, not 
   holder.kill();
 });
 
+test('a job queued without --remote-ok, or for one host, cannot be moved elsewhere', async () => {
+  coord.setHostState('main', 'drain', 'test');
+  try {
+    const pinned = coord.createJob({ argv: ['true'], dir: dir('t16') }, 'test');
+    assert.equal(pinned.state, 'waiting');
+    assert.throws(() => coord.move(pinned.id, 'vm', 'test'), /may not leave the main host/);
+    assert.equal(pinned.movedTo, null);
+    coord.move(pinned.id, 'main', 'test');   // to the main host is fine
+    assert.equal(pinned.movedTo, 'main');
+    const one = coord.createJob({ argv: ['true'], dir: dir('t17'), remoteOk: true, onlyHost: 'main' }, 'test');
+    assert.throws(() => coord.move(one.id, 'vm', 'test'), /may only run on main/);
+    for (const j of [pinned, one]) coord.cancel(j.id, 'test');
+  } finally {
+    coord.setHostState('main', 'active', 'test');
+  }
+});
+
 test('a conflict reported after the start puts the job back in the queue', async () => {
   coord.setHostState('main', 'drain', 'test');
   const j = coord.createJob({ argv: ['true'], dir: dir('t12') }, 'test');

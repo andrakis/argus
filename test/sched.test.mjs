@@ -108,9 +108,16 @@ test('a host busy outside Argus takes fewer jobs, but always one', () => {
 });
 
 test('a moved job goes only to its host', () => {
-  const j = job({ dir: '/src/m', movedTo: 'vm' });
+  const j = job({ dir: '/src/m', movedTo: 'vm', remoteOk: true });
   const r = place({ hosts: [main(), host('vm')], resources: [], jobs: [j] });
   assert.deepEqual(r.grants.map(g => g.host), ['vm']);
+});
+
+test('a job queued without remoteOk never leaves the main host, even moved', () => {
+  const j = job({ dir: '/src/pin', movedTo: 'vm' });
+  const r = place({ hosts: [main(), host('vm')], resources: [], jobs: [j] });
+  assert.equal(r.grants.length, 0);
+  assert.match(r.reasons.get(j.id), /may not leave the main host/);
 });
 
 test('a host that is not reporting, or lost its mounts, takes nothing', () => {

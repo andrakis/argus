@@ -316,6 +316,9 @@ export class Coordinator {
     if (!j || j.state !== 'waiting') throw new Error(`${id} is not waiting`);
     const h = this.hostConfig(host);
     if (!h) throw new Error(`no such host: ${host}`);
+    if (j.onlyHost && host !== j.onlyHost) throw new Error(`${id} may only run on ${j.onlyHost}`);
+    // a job queued without --remote-ok is not safe elsewhere (its client said so): no move overrides that
+    if (!h.main && !j.remoteOk) throw new Error(`${id} may not leave the main host (it was queued without --remote-ok)`);
     if (!h.main && !h.shares.some(s => j.dir === s || j.dir.startsWith(s + '/'))) throw new Error(`${host} does not share ${j.dir}`);
     j.movedTo = host;
     this.event({ kind: 'moved', jobId: id, host, text: `${id} moved to ${host} by ${by}` });

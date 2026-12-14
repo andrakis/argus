@@ -120,7 +120,8 @@ export function place({ hosts, resources, jobs, busyFolders = [] }) {
       const h = H.get(h0.name);
       if (target && h.name !== target) continue;
       if (!h.main) {
-        if (!j.remoteOk && j.movedTo !== h.name) continue;
+        // queued without --remote-ok: never elsewhere, not even when moved there
+        if (!j.remoteOk) { if (target) why.push(`it may not leave the main host`); continue; }
         if (h.projects && !h.projects.includes(j.project)) { if (target) why.push(`${h.name} takes only ${h.projects.join(', ')}`); continue; }
         if (h.tags && !(j.tags || []).some(t => h.tags.includes(t))) { if (target) why.push(`${h.name} takes only jobs tagged ${h.tags.join(' or ')}`); continue; }
         if (h.copy) {
