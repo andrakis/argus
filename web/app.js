@@ -186,9 +186,12 @@ function setMini(name, on) {
 }
 addEventListener('storage', e => { if (e.key === MINI && last) render(last); });   // another tab did
 
-// a minimized machine: its name, its slots, and what is not as usual
+// a load average, coloured by how it stands against the processors there are
+const loadText = (l, cpus) => sp(l > cpus ? 'bad' : l > cpus * .7 ? 'wn' : 't', l.toFixed(2));
+
+// a minimized machine: its name, its slots and what is not as usual, its load, its graph, and its free disk
 function miniHost(hst, run) {
-  const x = hostInfo(hst), mine = run.filter(j => j.host === hst.name);
+  const x = hostInfo(hst), mine = run.filter(j => j.host === hst.name), off = x.down && !mine.length;
   const slots = Array.from({ length: hst.slots }, (_, k) => {
     const j = mine.find(r => r.slotIndex === k);
     return h('span', { style: { color: j ? LEVEL_COL[pace(j).level] : hst.heldOutside.includes(k) ? 'var(--warn)' : 'var(--faint)' } }, '▮');
@@ -196,8 +199,11 @@ function miniHost(hst, run) {
   return h('button', { class: `mini${x.down ? ' off' : ''}`, onclick: () => setMini(hst.name, false),
     title: [`${hst.name}: ${x.label}`, ...mine.map(j => `${j.id}: ${cmdOf(j)}`), 'click to bring it back'].join('\n') },
   h('div', { class: 'nm' }, sp('t', hst.name), sp('dim plus', '+')),
-  h('div', { class: 'ln' }, x.down && !mine.length ? sp('dim', 'not reporting')
-    : [slots, ' ', x.cls !== 'active' ? h('span', { class: `tag ${x.cls}` }, x.label) : sp('dim', x.cpu != null ? `cpu ${Math.round(x.cpu * 100)}%` : '')]));
+  h('div', { class: 'nm' }, off ? sp('dim', 'not reporting') : [
+    h('span', { class: 'ln' }, slots, ' ', x.cls !== 'active' ? h('span', { class: `tag ${x.cls}` }, x.down ? 'down' : x.label) : null),
+    !x.down && hst.load ? h('span', { title: 'load over the last minute' }, x.cls === 'active' ? sp('dim', 'load ') : null, loadText(hst.load[0], hst.cpus)) : null]),
+  off ? null : h('div', { class: 'graph', 'data-host': hst.name, 'data-rows': 2 }),
+  !x.down && hst.disk ? h('div', { class: 'nm' }, sp('dim', 'disk'), h('span', {}, sp(x.disk > .9 ? 'bad' : 't', `${gb(hst.disk.free)}G`), sp('dim', ' free'))) : null);
 }
 
 function hostBox(hst, i, s, run) {
@@ -229,7 +235,7 @@ function hostBox(hst, i, s, run) {
     h('div', { class: 'ln' }, sp('lbl', 'mem'), meter(x.mem, 16), ' ', hst.mem ? [sp('t', gb(x.memUsed)), sp('dim', `/${gb(hst.mem.total)}G`)] : '?'),
     h('div', { class: 'ln' }, sp('lbl', 'disk'), hst.disk ? [meter(x.disk, 16), ' ', sp(x.disk > .9 ? 'bad' : 't', `${gb(hst.disk.free)}G`), sp('dim', ' free')] : sp('dim', '–'),
       hst.mountsOk === false ? sp('bad', ' shares not mounted') : null),
-    h('div', { class: 'ln' }, sp('lbl', 'load'), (hst.load || []).map(l => [sp(l > hst.cpus ? 'bad' : l > hst.cpus * .7 ? 'wn' : 't', l.toFixed(2)), ' ']),
+    h('div', { class: 'ln' }, sp('lbl', 'load'), (hst.load || []).map(l => [loadText(l, hst.cpus), ' ']),
       hst.uptime ? sp('dim', `· up ${age(hst.uptime)}`) : null),
     h('div', { class: 'procs' }, tops),
   ];
@@ -246,12 +252,12 @@ function hostBox(hst, i, s, run) {
 // fit each machine's graph to its box: the newest samples at the right
 function drawGraphs(s) {
   const cw = charWidth();
-  for (const g of document.querySelectorAll('#hosts .graph')) {
+  for (const g of document.querySelectorAll('#view-machines .graph')) {
     const hst = s.hosts.find(x => x.name === g.dataset.host);
     const cols = Math.max(8, Math.floor(g.clientWidth / cw));
     const hist = hst && (hst.fresh || hst.main) ? (hst.hist || []).slice(-cols * 2) : [];
     const vals = new Array(cols * 2 - hist.length).fill(null).concat(hist);
-    g.replaceChildren(...braille(vals, cols, 3));
+    g.replaceChildren(...braille(vals, cols, Number(g.dataset.rows) || 3));
   }
 }
 

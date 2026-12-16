@@ -246,7 +246,8 @@ changed. Copies stay there for the next job: to remove one, delete its folder on
 ## The page
 
 A machine's **minimize** makes it a small entry at the right, and the others take its room: for one that is
-often off, or seldom used. It still shows its slots and what is wrong with it; click it to bring it back.
+often off, or seldom used. It still shows its slots, its load, its graph,
+its free disk space and what is wrong with it; click it to bring it back.
 The browser remembers this, for itself only, and the machine takes jobs as before.
 
 `argusd` serves the page on its own port. Put it behind your reverse proxy with HTTPS, for example nginx:
