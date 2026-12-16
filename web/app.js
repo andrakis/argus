@@ -177,8 +177,9 @@ function slotChips(hst, run) {
 function hostBox(hst, i, s, run) {
   const x = hostInfo(hst);
   const tags = [h('span', { class: `tag ${x.cls}` }, x.label), hst.main ? sp('dim', ' main') : null,
-    (hst.slow || []).map(k => h('span', { class: 'wn', title: `jobs marked --heavy ${k} go elsewhere` }, ` slow ${k}`)),
-    hst.copy ? h('span', { class: 'dim', title: 'its jobs work on a copy of the folder' }, ' copies') : null];
+    (hst.slow || []).map(k => h('span', { class: 'wn', title: `jobs marked --heavy ${k} go elsewhere${hst.mirror && k === 'network' ? ', unless they are in a repository: those work on a copy' : ''}` }, ` slow ${k}`)),
+    hst.copy ? h('span', { class: 'dim', title: 'its jobs work on a copy of the folder' }, ' copies') : null,
+    hst.mirror ? h('span', { class: 'dim', title: "its jobs work on its own copy of their repository; what they change is brought back" }, ' mirrors') : null];
   const tops = (hst.top || []).filter(p => p.cpu >= 0.2).slice(0, 3).map(p => {
     const j = p.job && s.jobs.find(q => q.id === p.job);
     const short = p.short || (p.cmd.split(' ')[0].split('/').pop() || p.cmd);

@@ -64,11 +64,14 @@ not change what runs.
      network` (or `cpu`) does not go to a worker slow at it, unless sent there by name.
      `projects` limits a worker to jobs of those projects, and `tags` to jobs run with one of those
      tags (`argus run --tag far`: say which jobs are known to work there); `copy` makes it a copy worker (see
-     [A worker over the internet](#a-worker-over-the-internet)).
+     [A worker over the internet](#a-worker-over-the-internet)), and `mirror` a worker whose jobs run on its
+     own copy of their repository (see [A worker on a slow link](#a-worker-on-a-slow-link)).
      `mem` is the most memory a job there may use with all it starts (`"2G"`; `defaults.mem` for
      every host; without it, no cap), `swap` what it may use beyond that (default none) and
      `memReserve` what is never promised to jobs (default `"256M"`), and `memOver` how much may be promised
-     beyond what is free, on a host whose swap can carry it (default none). See [Memory](#memory).
+     beyond what is free, on a host whose swap can carry it (default none). `memBalloon: true` is for a virtual machine
+     whose own host takes memory back while it is idle and returns it when asked (Linux on a
+     Chromebook): Linux counts what was taken as used, and with this it counts as free. See [Memory](#memory).
    - `resources`: `name`, `capacity` (default 1), `host` (jobs that need it run there), `port` (a
      TCP port on that host: connections to it from outside a job that holds it mark it busy),
      `quiet` (hosts that take no new jobs while it is held) and `onBusy` (`wait`: a claim waits
@@ -157,6 +160,32 @@ too, and nothing else. The job's output, `argus recent` and the page say so, and
   agent and `argusd` 100.
 - A worker needs this version's `argus-remote-run` (`sh deploy/push-worker.sh`); an older one
   runs jobs without a cap.
+
+## A worker on a slow link
+
+A worker that mounts the folders over Wi-Fi, or with sshfs, may read large files fast enough and
+still be many times slower at a build: every file opened or made costs a round trip. Give it
+`"mirror": true`, and a job in a git repository works on a copy on the worker's own disk:
+
+- **Before the job** the repository's folder is compared with the worker's copy, and what differs goes
+  over as one compressed archive: everything in it, build products and ignored files too, except
+  its `.git` folder. The first copy takes a while; later ones send what changed.
+- **During the job** the copy is in the folder's place, at the same path, for that job only (a private
+  mount), so scripts and links with full paths work. `.git` and every other folder are the shared
+  ones. Nothing the job writes in its repository shows on the builder until it ends: follow its output, not a
+  log file it writes there.
+- **After the job**, however it ended, what it changed, made or deleted is brought back. All of it arrives
+  before any of it is put in place. A file that was also changed on the builder meanwhile is left
+  as it is there, and named. If the changes can not be brought back, the job fails (status 75 if it had passed).
+- A job works on the shared folder as before when it is not in a git repository, or was run with
+  `--share-folder`, or the worker can not make the copy; in that last case `argus run` says why.
+- `slow: ["network"]` then holds back only jobs that get no copy.
+
+The copies are in `~/argus-mirror` on the worker. `"mirror": { "keepFree": "4G" }` (the default)
+is what they leave free on its disk: copies of folders that are gone are removed first, then the longest
+unused. The worker needs `unshare`, `flock` and `setpriv` (util-linux), GNU tar, and a kernel that
+lets a user make private mounts: `unshare --user --map-current-user --keep-caps --mount true` says
+nothing when it does. Ubuntu forbids it by default; Debian does not.
 
 ## A worker over the internet
 

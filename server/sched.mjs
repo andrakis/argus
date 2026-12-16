@@ -6,7 +6,8 @@
 //            busy, or null), heldSlots[] (slot indexes held outside Argus),
 //            blockedSlots[] (indexes not to hand out for a while), overcommit,
 //            slow[] ('cpu', 'network': what it is slow at), copy (gets the
-//            repository copied, so takes only jobs in one), projects[] (only these, if set),
+//            repository copied, so takes only jobs in one), mirror (a job in a repository
+//            works on its own copy there, so a slow network does not matter), projects[] (only these, if set),
 //            tags[] (only jobs carrying one of these, if set), mem (the memory cap of a
 //            job that names none), memTotal, memAvail (bytes, or null: not known),
 //            memReserve (bytes never promised to jobs), memOver (bytes that may be
@@ -218,7 +219,8 @@ export function memRoom(h, j) {
 // what of the job's heavy use this host is slow at (the main host never counts as slow)
 export function slowFor(h, j) {
   if (h.main) return [];
-  return (j.heavy || []).filter(x => (h.slow || []).includes(x));
+  const mirrored = h.mirror && j.gitTop && j.folderLock;
+  return (j.heavy || []).filter(x => (h.slow || []).includes(x) && !(x === 'network' && mirrored));
 }
 
 // Room on a host's processors: its Argus jobs' cores, plus what is busy outside

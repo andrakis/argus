@@ -52,7 +52,8 @@ there are. A small example (the names are made up; every field is in
   "hosts": [
     { "name": "builder", "main": true, "slots": 3, "cores": 3 },
     { "name": "vm", "ssh": "me@vm.example.lan", "slots": 2, "cores": 3, "shares": ["~/src"] },
-    { "name": "laptop", "ssh": "laptop", "slots": 2, "cores": 2, "shares": ["~/src"], "slow": ["network"] },
+    { "name": "laptop", "ssh": "laptop", "slots": 2, "cores": 2, "shares": ["~/src"],
+      "slow": ["network"], "mirror": true },
     { "name": "far", "ssh": "far", "copy": true, "shares": ["~/src"], "slots": 1, "cores": 2,
       "slow": ["network"], "projects": ["engine"], "tags": ["far"] }
   ],
@@ -66,7 +67,9 @@ there are. A small example (the names are made up; every field is in
 
 - **builder** runs the coordinator, and its jobs run there first.
 - **vm** mounts `~/src` at the same path, so jobs started from under it may go there (`--remote-ok`).
-- **laptop** is on Wi-Fi: jobs marked `--heavy network` skip it.
+- **laptop** is on Wi-Fi, where each file opened costs a round trip. A job in a git repository runs there on a
+  copy on the laptop's own disk, at the same path, and what it changed is brought back (`mirror`). Other
+  jobs use the shared folder, and skip the laptop if they are marked `--heavy network`.
 - **far** is a machine elsewhere. It gets a copy of the job's git-tracked files before each job, and
   takes only the `engine` project's jobs tagged `far`.
 - **chrome-9222** is a browser that tests drive. One job at a time has it, the laptop takes no new

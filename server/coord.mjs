@@ -29,6 +29,20 @@ function copyConfig(h) {
   return { root, env: c.env ? [].concat(c.env).map(String) : COPY_ENV };
 }
 
+// A mirror worker: it has the shared folders, but a job works on its own copy of
+// the repository, and what it changed is brought back (lib/mirror.mjs). Null when
+// this job is to work on the shared folder itself.
+function mirrorConfig(h) {
+  if (!h.mirror) return null;
+  if (h.copy) throw new Error(`host ${h.name}: copy and mirror exclude each other`);
+  return { keepFree: parseSize((h.mirror === true ? {} : h.mirror).keepFree ?? '4G') };
+}
+export function mirrorOf(hc, j) {
+  if (!hc?.mirror || !j.gitTop || !j.folderLock || j.kind === 'hold') return null;
+  if (!(hc.shares || []).some(s => j.gitTop.startsWith(s.replace(/\/*$/, '/')))) return null;
+  return { top: j.gitTop, keepFree: hc.mirror.keepFree, cmd: hc.runner.replace(/argus-remote-run$/, 'argus-mirror') };
+}
+
 // where a copy worker keeps a repository, and runs a job from a folder in it:
 // root/<share's last part>/<path under the share>
 export function copyPaths(hc, j) {
@@ -62,6 +76,8 @@ export function normalizeConfig(c) {
     memReserve: parseSize(h.memReserve ?? '256M'),          // never promised to jobs
     memOver: parseSize(h.memOver) || 0,                     // ... and what may be promised beyond what is free (swap would carry it)
     copy: copyConfig(h),
+    mirror: mirrorConfig(h),
+    memBalloon: !!h.memBalloon,                             // memory its own host has taken back returns when asked for
     projects: h.projects ? [].concat(h.projects).map(String) : null,
     tags: h.tags ? [].concat(h.tags).map(String) : null,
   }));
@@ -235,7 +251,7 @@ export class Coordinator {
       host: j.host, slotIndex: j.slotIndex, main: h ? !!h.main : null,
       ssh: h && !h.main ? h.ssh : null, runner: h && !h.main ? h.runner : null, nice: h ? h.nice : null,
       cap: j.cap || null, swap: h ? h.swap : 0, used: j.state === 'running' ? j.used ?? null : null, peakMem: j.peakMem || null, oom: j.oom || null,
-      copy: h && h.copy && j.gitTop ? copyPaths(h, j) : null, gitTop: j.gitTop || null,
+      copy: h && h.copy && j.gitTop ? copyPaths(h, j) : null, mirror: mirrorOf(h, j), gitTop: j.gitTop || null,
       slotLock: h && j.slotIndex != null ? h.slotLocks[j.slotIndex] || null : null,
       folderLockFile: j.folderLock && this.config.folderLock && j.dir ? fillPattern(this.config.folderLock, j.dir) : null,
       cancel: j.cancel, cancelledBy: j.cancelledBy || null, stop: j.stop, reason: j.reason, rc: j.rc, note: j.note,
@@ -365,6 +381,9 @@ export class Coordinator {
   report(name, rep) {
     const h = this.hosts.get(name);
     if (!h) throw new Error(`no such host: ${name}`);
+    if (rep.mem?.balloon && this.hostConfig(name)?.memBalloon) {
+      rep.mem.available = Math.min(rep.mem.total, rep.mem.available + rep.mem.balloon);
+    }
     h.report = rep;
     h.reportAt = this.now();
     // the last few minutes of how busy it was, for the page's graph
@@ -479,7 +498,7 @@ export class Coordinator {
       const fresh = !!h.report && t - h.reportAt <= FRESH_MS;
       return {
         name: hc.name, main: hc.main, slots: hc.slots, cores: hc.cores, shares: hc.shares,
-        overcommit: hc.overcommit, state: h.state, fresh, slow: hc.slow, copy: !!hc.copy, projects: hc.projects, tags: hc.tags,
+        overcommit: hc.overcommit, state: h.state, fresh, slow: hc.slow, copy: !!hc.copy, mirror: !!hc.mirror, projects: hc.projects, tags: hc.tags,
         cpus: fresh ? h.report.cpus : null, busy: fresh ? h.report.busy : null,
         mem: hc.mem, memReserve: hc.memReserve, memOver: hc.memOver,
         memTotal: fresh ? h.report.mem?.total ?? null : null, memAvail: fresh ? h.report.mem?.available ?? null : null,
@@ -546,7 +565,7 @@ export class Coordinator {
         const r = h.report;
         const fresh = !!r && t - h.reportAt <= FRESH_MS;
         return {
-          name: hc.name, main: hc.main, state: h.state, slots: hc.slots, cores: hc.cores, slow: hc.slow, copy: !!hc.copy,
+          name: hc.name, main: hc.main, state: h.state, slots: hc.slots, cores: hc.cores, slow: hc.slow, copy: !!hc.copy, mirror: !!hc.mirror,
           fresh, reportAge: r ? Math.round((t - h.reportAt) / 1000) : null,
           cpus: r?.cpus ?? null, busy: r?.busy ?? null, load: r?.load ?? null, mem: r?.mem ?? null,
           disk: r?.disk ?? null, mountsOk: r?.mountsOk ?? null, uptime: r?.uptime ?? null, cpuModel: r?.cpuModel ?? null,

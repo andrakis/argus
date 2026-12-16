@@ -1,0 +1,46 @@
+#!/bin/sh
+# argus-mirror -- a mirror worker's copies of shared folders, on its own disk
+# (lib/mirror.mjs says why). They are kept in ~/argus-mirror (ARGUS_MIRROR_ROOT),
+# a folder each: tree/ (the copy), top (whose copy it is), base.json (how it was
+# before the job) and lock. All of them may be deleted when no job runs.
+#
+# argus-mirror take TOP             make the copy like TOP, as the sender lists it
+# argus-mirror enter TOP DIR CMD... run CMD in DIR (TOP or a folder in it) with the
+#                                   copy in TOP's place, for CMD and what it starts
+#                                   only: a private mount, so every path stays as it is
+# argus-mirror give TOP             send back what the job changed
+what=$1 top=$2
+shift 2
+root=${ARGUS_MIRROR_ROOT:-$HOME/argus-mirror}
+copy=$root/$(basename "$top")-$(printf %s "$top" | md5sum | cut -c1-8)
+self=$(readlink -f "$0")
+# (the caller's user keeps its own name and rights in there; --keep-caps is for the mounts alone)
+private="unshare --user --map-current-user --keep-caps --mount --"
+
+case "$what" in
+take|give)
+  if ! command -v node >/dev/null 2>&1; then
+    n=$(ls -d "$HOME"/.nvm/versions/node/v*/bin 2>/dev/null | sort -V | tail -1)
+    [ -n "$n" ] && PATH="$n:$PATH"
+  fi
+  if [ "$what" = take ]; then
+    mkdir -p "$copy/tree" || exit 1
+    $private mount --bind "$copy/tree" "$copy/tree" 2>/dev/null || { echo '{"no":"it does not let a user make private mounts"}'; exit 0; }
+  fi
+  exec flock -n -E 75 "$copy/lock" node "$(dirname "$self")/../lib/mirror.mjs" "$what" "$copy" "$top"
+  ;;
+enter)
+  dir=$1; shift
+  # shellcheck disable=SC2086
+  exec flock -n -o -E 75 "$copy/lock" $private sh "$self" mounted "$top" "$copy" "$dir" "$@"
+  ;;
+mounted)
+  copy=$1 dir=$2; shift 2
+  if [ -d "$top/.git" ]; then   # the repository itself is the shared one
+    mkdir -p "$copy/tree/.git" && mount --bind "$top/.git" "$copy/tree/.git" || exit 126
+  fi
+  mount --rbind "$copy/tree" "$top" && cd "$dir" || { echo "argus-mirror: could not put the copy in place of $top" >&2; exit 126; }
+  exec setpriv --inh-caps=-all --ambient-caps=-all "$@"
+  ;;
+*) echo "usage: argus-mirror take|give TOP, or enter TOP DIR CMD..." >&2; exit 2 ;;
+esac

@@ -218,6 +218,15 @@ test('with nowhere else, a heavy job waits and says why; sent there by name, it 
   assert.deepEqual(r.grants.map(g => g.host), ['laptop']);
 });
 
+test('a mirror worker takes jobs heavy on the network, but only those it has a copy for', () => {
+  const hosts = [main({ slots: 0 }), host('laptop', { slow: ['network'], mirror: true })];
+  const io = { heavy: ['network'], remoteOk: true, folderLock: true };
+  const a = job({ ...io, gitTop: '/src/a' }), b = job({ ...io, dir: '/src/b', gitTop: null });
+  const r = place({ hosts, resources: [], jobs: [a, b] });
+  assert.deepEqual(r.grants.map(g => g.id), [a.id]);
+  assert.match(r.reasons.get(b.id), /laptop is slow at network/);
+});
+
 test('the main host is never too slow for a job', () => {
   const io = job({ dir: '/src/io3', heavy: ['network'] });
   const r = place({ hosts: [main({ slow: ['network'] })], resources: [], jobs: [io] });

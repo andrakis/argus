@@ -26,6 +26,9 @@ function config() {
     hosts: [
       { name: 'main', main: true, slots: 1, cores: 0, nice: 0, slotLocks: [path.join(TMP, 'slot0.lock')] },
       { name: 'vm', ssh: 'fake-vm', slots: 1, cores: 0, nice: 0, shares: [path.join(TMP, 'shared')], runner: path.join(ROOT, 'bin', 'argus-remote-run') },
+      // has the shared folders, but works on its own copies of them
+      { name: 'mirror', ssh: 'fake-mirror', slots: 1, cores: 0, nice: 0, shares: [path.join(TMP, 'shared')], runner: path.join(ROOT, 'bin', 'argus-remote-run'),
+        mirror: { keepFree: '1M' }, slow: ['network'] },
       // far away: its own home, reached through the gate, gets copies
       { name: 'far', ssh: 'fake-far', slots: 1, cores: 0, nice: 0, shares: [path.join(TMP, 'shared')], copy: true },
     ],
@@ -46,7 +49,7 @@ before(async () => {
   fs.writeFileSync(path.join(TMP, 'bin', 'ssh'), `#!/bin/sh
 while [ $# -gt 0 ]; do case "$1" in -T) shift ;; -o) shift 2 ;; *) break ;; esac; done
 t=$1; shift
-export ARGUS_RUN_DIR=${path.join(TMP, 'runs')} ARGUS_KILL_GRACE=1
+export ARGUS_RUN_DIR=${path.join(TMP, 'runs')} ARGUS_KILL_GRACE=1 ARGUS_MIRROR_ROOT=${path.join(TMP, 'mirrors')}
 if [ "$t" = fake-far ]; then
   cd ${FAR} && exec env -i HOME=${FAR} PATH="$PATH" ARGUS_RUN_DIR="$ARGUS_RUN_DIR" SSH_ORIGINAL_COMMAND="$*" sh ${path.join(ROOT, 'bin', 'argus-ssh-gate')}
 fi
@@ -61,7 +64,7 @@ exec sh -c "$*"
   await new Promise(r => server.listen(0, '127.0.0.1', r));
   url = `http://127.0.0.1:${server.address().port}`;
   ticker = setInterval(() => coord.tick(), 200);
-  const rep = () => { coord.report('vm', { cpus: 4, busy: 0, mountsOk: true }); coord.report('far', { cpus: 4, busy: 0, mountsOk: true }); };
+  const rep = () => { coord.report('vm', { cpus: 4, busy: 0, mountsOk: true }); coord.report('far', { cpus: 4, busy: 0, mountsOk: true }); coord.report('mirror', { cpus: 4, busy: 0, mountsOk: true }); };
   rep();
   reporter = setInterval(rep, 1000);
 });
@@ -496,7 +499,7 @@ test('a copy worker gets a repository\'s tracked files only, and only the variab
   fs.writeFileSync(path.join(repo, 'sub', 'b.txt'), 'tracked too\n');
   git('add', 'a.txt', '.gitignore', 'sub/b.txt');
   const r = await cli(['run', '--host', 'far', '--remote-ok', '--env', 'XPASS', '--dir', path.join(repo, 'sub'), '--',
-    'sh', '-c', 'pwd; ls -A ..; cat b.txt; echo "${XSECRET:-none} ${XPASS:-none}"'], { XSECRET: 'secret', XPASS: 'passed' });
+    'sh', '-c', 'pwd; LC_ALL=C ls -A ..; cat b.txt; echo "${XSECRET:-none} ${XPASS:-none}"'], { XSECRET: 'secret', XPASS: 'passed' });
   assert.equal(r.code, 0, r.err);
   assert.match(r.err, /copying 3 tracked files/);
   assert.equal(r.out, `${path.join(TMP, 'farhome', 'argus-jobs', 'shared', 'repo', 'sub')}\n.gitignore\na.txt\nsub\ntracked too\nnone passed\n`);
@@ -505,6 +508,57 @@ test('a copy worker gets a repository\'s tracked files only, and only the variab
   const r2 = await cli(['run', '--host', 'far', '--remote-ok', '--dir', repo, '--', 'ls', '-A']);
   assert.equal(r2.code, 0, r2.err);
   assert.equal(r2.out, '.gitignore\nsub\n');
+});
+
+// a mirror worker: the job works on a copy, in the folder's place. (Without private
+// mounts for a user, as on Ubuntu, such a worker uses the shared folder: the other test.)
+const MOUNTS = spawnSync('unshare', ['--user', '--map-current-user', '--keep-caps', '--mount', '--', 'true']).status === 0;
+function mirrorRepo(name) {
+  const repo = dir(name);
+  execFileSync('git', ['init', '-q', repo]);
+  fs.mkdirSync(path.join(repo, 'sub'));
+  fs.writeFileSync(path.join(repo, 'sub', 'in'), 'built here, not tracked\n');
+  return repo;
+}
+test('a mirror worker runs a job on its own copy, at the same path, and what it changed comes back', { skip: !MOUNTS && 'no private mounts for a user here' }, async () => {
+  const repo = mirrorRepo('mrepo'), here = path.join(repo, 'out');
+  const p = cli(['run', '--host', 'mirror', '--remote-ok', '--heavy', 'network', '--dir', path.join(repo, 'sub'), '--',
+    'sh', '-c', `pwd; cat ${repo}/sub/in; echo made > ../out; git rev-parse --show-toplevel; sleep 2; exit 4`]);
+  await until(() => liveJob(j => j.host === 'mirror' && j.state === 'running'), 8000, 'the job');
+  await sleep(1000);
+  assert.ok(!fs.existsSync(here), 'not here while it runs');
+  const r = await p;
+  assert.equal(r.code, 4, r.err);
+  assert.equal(r.out, `${repo}/sub\nbuilt here, not tracked\n${repo}\n`);
+  assert.equal(fs.readFileSync(here, 'utf8'), 'made\n');
+  assert.match(r.err, /of \d+ files differed on mirror/);
+  assert.match(r.err, /brought back 1 changed files/);
+  // cancelled: what it had done comes back all the same, as it would be in the shared folder
+  const q = cli(['run', '--host', 'mirror', '--remote-ok', '--dir', repo, '--', 'sh', '-c', 'echo half > part; sleep 60']);
+  const j = await until(() => liveJob(x => x.host === 'mirror' && x.state === 'running'), 8000, 'the second job');
+  await sleep(1000);
+  coord.cancel(j.id, 'test');
+  const c = await q;
+  assert.notEqual(c.code, 0);
+  assert.equal(fs.readFileSync(path.join(repo, 'part'), 'utf8'), 'half\n', c.err);
+});
+
+test('a mirror worker that can not make private mounts works on the shared folder, and says so', { skip: MOUNTS && 'it can, here' }, async () => {
+  const repo = mirrorRepo('mrepo2');
+  const r = await cli(['run', '--host', 'mirror', '--remote-ok', '--dir', repo, '--', 'sh', '-c', 'echo made > out; exit 4']);
+  assert.equal(r.code, 4, r.err);
+  assert.match(r.err, /works on the shared folder itself, not a copy: it does not let a user make private mounts/);
+  assert.equal(fs.readFileSync(path.join(repo, 'out'), 'utf8'), 'made\n');
+});
+
+test('memory a worker\'s own host took back counts as free, where the settings say so', () => {
+  const rep = () => ({ cpus: 4, busy: 0, mountsOk: true, mem: { total: 6e9, available: 2e9, balloon: 3e9 } });
+  coord.hostConfig('mirror').memBalloon = true;
+  coord.report('mirror', rep()); coord.report('vm', rep());
+  assert.equal(coord.hosts.get('mirror').report.mem.available, 5e9);
+  assert.equal(coord.hosts.get('vm').report.mem.available, 2e9);
+  coord.hostConfig('mirror').memBalloon = false;
+  coord.report('mirror', { cpus: 4, busy: 0, mountsOk: true }); coord.report('vm', { cpus: 4, busy: 0, mountsOk: true });
 });
 
 test('a job outside a git repository never goes to a copy worker', async () => {

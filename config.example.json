@@ -38,7 +38,8 @@
       ],
       "slow": [
         "network"
-      ]
+      ],
+      "mirror": true
     },
     {
       "name": "far",
