@@ -18,6 +18,8 @@ Run them through Argus, which starts each when and where there is room, and shar
 - `--remote-ok` lets a job run on another machine that shares this folder, when this one is full.
   Use it for builds and tests that need nothing but the folder (no fixed ports, no files outside the
   project, no browser).
+- "STOPPED AT ITS MEMORY CAP" (status 137) is not a test failure: the job used more memory than it
+  may. Look for what grew; if it really needs that much, `argus run --mem 3G -- ...`.
 - `argus status` shows every machine's load, what runs, what waits and why. Look at it before
   deciding a machine is slow or a test is flaky. `argus recent` lists jobs that ended, with their
   exit status and time taken.

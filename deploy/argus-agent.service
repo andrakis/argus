@@ -14,6 +14,8 @@ RestartSec=5
 # its jobs' kills reach their own sessions, not this unit's
 KillMode=process
 NoNewPrivileges=true
+# the kernel, out of memory, takes the jobs first (argus-cap gives them 900)
+OOMScoreAdjust=100
 
 [Install]
 WantedBy=default.target

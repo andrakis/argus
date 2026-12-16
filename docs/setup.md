@@ -65,6 +65,10 @@ not change what runs.
      `projects` limits a worker to jobs of those projects, and `tags` to jobs run with one of those
      tags (`argus run --tag far`: say which jobs are known to work there); `copy` makes it a copy worker (see
      [A worker over the internet](#a-worker-over-the-internet)).
+     `mem` is the most memory a job there may use with all it starts (`"2G"`; `defaults.mem` for
+     every host; without it, no cap), `swap` what it may use beyond that (default none) and
+     `memReserve` what is never promised to jobs (default `"256M"`), and `memOver` how much may be promised
+     beyond what is free, on a host whose swap can carry it (default none). See [Memory](#memory).
    - `resources`: `name`, `capacity` (default 1), `host` (jobs that need it run there), `port` (a
      TCP port on that host: connections to it from outside a job that holds it mark it busy),
      `quiet` (hosts that take no new jobs while it is held) and `onBusy` (`wait`: a claim waits
@@ -135,6 +139,23 @@ says why) and the old settings stay. `ARGUS_STORE` and `listen` need `systemctl 
 argusd`; `argus reload` says so when they changed.
 
 A worker whose agent has not reported for 20 s, or whose shares are not mounted, takes no jobs.
+
+## Memory
+
+With `mem` set, each job runs in a systemd user scope of its own (`argus-job-ID-PID.scope` in
+`argus.slice`) with that `MemoryMax`. At the cap the kernel stops the whole job, detached programs
+too, and nothing else. The job's output, `argus recent` and the page say so, and its exit status is
+137. A job that needs more asks for it: `argus run --mem 3G -- CMD`.
+
+- Linux with cgroup v2 and systemd running for the user is needed (a container has it if it has
+  its own systemd). Elsewhere a job runs without a cap, and says so when it starts.
+- A job starts only on a host with the memory to spare: a quarter more than the last good runs of
+  the same command used, or its whole cap when there are none, beside what running jobs may still
+  grow into. To choose `mem`, look at the peaks in `argus recent`.
+- Jobs are also first in line when a whole machine runs out: they have an `oom_score_adj` of 900, the
+  agent and `argusd` 100.
+- A worker needs this version's `argus-remote-run` (`sh deploy/push-worker.sh`); an older one
+  runs jobs without a cap.
 
 ## A worker over the internet
 

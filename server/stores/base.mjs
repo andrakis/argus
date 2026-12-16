@@ -70,6 +70,7 @@ export function specOf(j) {
     gitTop: j.gitTop, envPass: j.envPass, tags: j.tags,
     limit: j.limit, report: j.report, expiresAt: j.expiresAt, pid: j.pid, sid: j.sid, pstart: j.pstart,
     pin: j.pin, cancelledBy: j.cancelledBy, typical: j.typical,
+    mem: j.mem, cap: j.cap, peakMem: j.peakMem, usualMem: j.usualMem, oom: j.oom,
   };
 }
 

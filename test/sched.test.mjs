@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { place } from '../server/sched.mjs';
+import { place, expects } from '../server/sched.mjs';
 
 const host = (name, o = {}) => ({ name, main: false, slots: 2, cores: 3, cpus: 10, busy: 0, shares: ['/src'], state: 'active', fresh: true, mountsOk: true, ...o });
 const main = (o = {}) => host('main', { main: true, slots: 3, shares: [], ...o });
@@ -105,6 +105,55 @@ test('a host busy outside Argus takes fewer jobs, but always one', () => {
   const r2 = place({ hosts, resources: [], jobs: [job({ state: 'running', host: 'main', slotIndex: 0, dir: '/src/r' }), job({ dir: '/src/c' })] });
   assert.equal(r2.grants.length, 0);
   assert.match([...r2.reasons.values()][0], /busy/);
+});
+
+const GB = 2 ** 30;
+const roomy = (o = {}) => ({ mem: 2 * GB, memTotal: 8 * GB, memAvail: 5 * GB, memReserve: 0.25 * GB, ...o });
+
+test('a job starts only where there is memory for its cap, counting what the jobs there may grow into', () => {
+  const a = job({ dir: '/src/m1' }), b = job({ dir: '/src/m2' }), c = job({ dir: '/src/m3' });
+  const r = place({ hosts: [main(roomy())], resources: [], jobs: [a, b, c] });
+  assert.deepEqual(r.grants.map(g => g.id), [a.id, b.id]);
+  assert.match(r.reasons.get(c.id), /main has 768 MB of memory to give, and it needs 2 GB/);
+  // one that has grown already is in what is available: only the rest is kept for it
+  const run = job({ state: 'running', host: 'main', slotIndex: 0, dir: '/src/r', cap: 2 * GB, used: 1.5 * GB });
+  const r2 = place({ hosts: [main(roomy({ memAvail: 3 * GB }))], resources: [], jobs: [run, job({ dir: '/src/m4' })] });
+  assert.equal(r2.grants.length, 1);
+});
+
+test('what its last runs used is kept for a job, not its whole cap', () => {
+  assert.equal(expects(2 * GB, 1 * GB), 1.25 * GB);
+  assert.equal(expects(2 * GB, 1.9 * GB), 2 * GB);
+  assert.equal(expects(2 * GB, null), 2 * GB);
+  const over = place({ hosts: [main(roomy({ memOver: 1.5 * GB }))], resources: [], jobs: [1, 2, 3].map(i => job({ dir: `/src/o${i}` })) });
+  assert.equal(over.grants.length, 3);
+  const jobs = [1, 2, 3].map(i => job({ dir: `/src/u${i}`, usualMem: 0.4 * GB }));
+  const r = place({ hosts: [main(roomy({ memAvail: 2.5 * GB }))], resources: [], jobs });
+  assert.equal(r.grants.length, 3);
+});
+
+test('a job too big for a host does not hold up the others, nor does one waiting for memory no job there has', () => {
+  const big = job({ dir: '/src/big', mem: 9 * GB }), small = job({ dir: '/src/small' });
+  const r = place({ hosts: [main(roomy())], resources: [], jobs: [big, small] });
+  assert.deepEqual(r.grants.map(g => g.id), [small.id]);
+  assert.match(r.reasons.get(big.id), /too small for its 9 GB/);
+  const some = job({ dir: '/src/some', mem: 3 * GB });
+  const r2 = place({ hosts: [main(roomy({ memAvail: 2.5 * GB }))], resources: [], jobs: [some, small] });
+  assert.deepEqual(r2.grants.map(g => g.id), [small.id]);
+});
+
+test('an older job waiting for memory has its turn before a younger, smaller one', () => {
+  const run = job({ state: 'running', host: 'main', slotIndex: 0, dir: '/src/r', cap: 2 * GB, used: 2 * GB });
+  const old = job({ dir: '/src/old', mem: 4 * GB }), young = job({ dir: '/src/young', mem: 1 * GB });
+  const r = place({ hosts: [main(roomy({ memAvail: 3 * GB }))], resources: [], jobs: [run, old, young] });
+  assert.equal(r.grants.length, 0);
+  assert.match(r.reasons.get(young.id), /an older job is waiting for main/);
+});
+
+test('with no cap, or nothing known of a host, memory does not hold a job back', () => {
+  for (const o of [roomy({ mem: null, memAvail: 0 }), roomy({ memAvail: null, memTotal: null })]) {
+    assert.equal(place({ hosts: [main(o)], resources: [], jobs: [job({ dir: '/src/n' })] }).grants.length, 1);
+  }
 });
 
 test('a moved job goes only to its host', () => {

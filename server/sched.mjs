@@ -7,19 +7,26 @@
 //            blockedSlots[] (indexes not to hand out for a while), overcommit,
 //            slow[] ('cpu', 'network': what it is slow at), copy (gets the
 //            repository copied, so takes only jobs in one), projects[] (only these, if set),
-//            tags[] (only jobs carrying one of these, if set) }
+//            tags[] (only jobs carrying one of these, if set), mem (the memory cap of a
+//            job that names none), memTotal, memAvail (bytes, or null: not known),
+//            memReserve (bytes never promised to jobs), memOver (bytes that may be
+//            promised beyond memAvail: what its swap would carry) }
 // resources: { name, capacity, host (jobs needing it run there), quiet[] (hosts
 //            it keeps quiet), onBusy: 'wait'|'pause', external (users outside Argus),
 //            down (why it does not answer, if it does not) }
 // jobs:      the unfinished ones, oldest first: { id, state:
 //            'waiting'|'granted'|'running', host, slotIndex, needs[], cores,
 //            slot (takes a slot), remoteOk, onlyHost, movedTo, dir, folderLock,
+//            mem (the cap it asks for), cap (the one it runs under), used (bytes now),
+//            usualMem (the most its last good runs used, or null),
 //            heavy[] ('cpu', 'network': what it leans on), gitTop (its repository), tags[] }
 // busyFolders: folders whose lock is held outside Argus
 //
 // Returns { grants: [{ id, host, slotIndex }], reasons: Map id -> why it waits,
 //           stop: Set of running job ids that should be stopped (SIGSTOP),
 //           quiet: Set of host names kept quiet }
+
+import { sizeText } from '../lib/util.mjs';
 
 export function under(dir, shares) {
   return (shares || []).some(s => dir === s || dir.startsWith(s.endsWith('/') ? s : s + '/'));
@@ -34,6 +41,8 @@ export function place({ hosts, resources, jobs, busyFolders = [] }) {
       blocked: new Set(h.blockedSlots || []),
       argusCores: 0,
       running: 0,
+      live: 0,        // jobs there, with a slot or not
+      promised: 0,    // memory they may still grow into, under their caps
     });
   }
   const R = new Map();
@@ -47,6 +56,7 @@ export function place({ hosts, resources, jobs, busyFolders = [] }) {
       if (j.slot && j.slotIndex != null) h.used.add(j.slotIndex);
       if (j.slot) h.argusCores += j.cores ?? h.cores ?? 0;
       if (j.slot) h.running++;
+      if (j.kind !== 'hold') { h.live++; h.promised += Math.max(0, expects(j.cap, j.usualMem) - (j.used || 0)); }
     }
     for (const n of j.needs || []) { const r = R.get(n); if (r) r.used++; }
     if (j.folderLock) folders.add(j.dir);
@@ -137,6 +147,13 @@ export function place({ hosts, resources, jobs, busyFolders = [] }) {
       if (h.state === 'pause') { why.push(`${h.name} is paused`); continue; }
       if (h.state === 'drain') { why.push(`${h.name} is drained`); continue; }
       if (quiet.has(h.name) && j.slot) { why.push(`${h.name} is kept quiet`); continue; }
+      const room = memRoom(h, j);
+      if (room) {
+        why.push(room);
+        // it has its turn when those jobs end; with none there, waiting would only hold up the rest
+        if (h.live) blockedOn.push(h.name);
+        continue;
+      }
       if (!j.slot) { grant = { id: j.id, host: h.name, slotIndex: null }; break; }
       if (reserved.has(h.name)) { why.push(`an older job is waiting for ${h.name}`); continue; }
       let k = -1;
@@ -157,6 +174,7 @@ export function place({ hosts, resources, jobs, busyFolders = [] }) {
     }
     grants.push(grant);
     const h = H.get(grant.host);
+    if (j.kind !== 'hold') { h.live++; h.promised += expects(j.mem ?? h.mem, j.usualMem); }
     if (grant.slotIndex != null) { h.used.add(grant.slotIndex); h.argusCores += j.cores ?? h.cores ?? 0; h.running++; }
     for (const n of needs) {
       const r = R.get(n);
@@ -166,6 +184,25 @@ export function place({ hosts, resources, jobs, busyFolders = [] }) {
     if (j.folderLock) folders.add(j.dir);
   }
   return { grants, reasons, stop, quiet };
+}
+
+// What to keep free for a job: a quarter more than its last good runs used, or,
+// when it has none, its whole cap. (The cap holds either way.)
+export function expects(cap, usual) {
+  if (!cap) return 0;
+  return usual ? Math.min(cap, Math.max(usual * 1.25, 256 * 2 ** 20)) : cap;
+}
+
+// Is there memory on this host for the job, with every job there free to grow to
+// what is kept for it? Why not, or null when there is (or nothing is known of it).
+export function memRoom(h, j) {
+  const cap = j.kind === 'hold' ? 0 : j.mem ?? h.mem ?? 0;
+  if (!cap || h.memAvail == null) return null;
+  const reserve = h.memReserve || 0;
+  if (h.memTotal != null && cap > h.memTotal - reserve) return `${h.name} is too small for its ${sizeText(cap)} of memory`;
+  const need = expects(cap, j.usualMem);
+  const free = h.memAvail + (h.memOver || 0) - reserve - (h.promised || 0);
+  return need <= free ? null : `${h.name} has ${sizeText(Math.max(0, free))} of memory to give, and it needs ${sizeText(need)}`;
 }
 
 // what of the job's heavy use this host is slow at (the main host never counts as slow)

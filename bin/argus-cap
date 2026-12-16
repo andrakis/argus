@@ -1,0 +1,56 @@
+#!/bin/sh
+# argus-cap UNIT MAX SWAP CMD... -- run CMD with a memory cap: CMD and everything
+# it starts, detached or not, may use MAX bytes of memory and SWAP of swap
+# between them. Past that the kernel kills all of them at once, and nothing else.
+# It is a systemd user scope (UNIT.scope, in argus.slice). Where that does not
+# work (no systemd for the user, no memory controller) CMD runs without a cap,
+# and this says so. Either way CMD is what the kernel kills first when the whole
+# machine runs out, before the agent and the user's systemd.
+#
+# argus-cap --why UNIT -- why UNIT was killed, once it has ended: "cap" (it hit
+# its cap), "host" (the machine ran out of memory), or nothing (neither).
+run=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
+
+if [ "$1" = --why ]; then
+  i=0
+  while :; do
+    s=$(XDG_RUNTIME_DIR=$run systemctl --user show "$2.scope" -p Result,ActiveState,MemoryPeak,MemoryMax 2>/dev/null) || exit 0
+    case "$s" in *Result=oom-kill*) break ;; *ActiveState=inactive*) exit 0 ;; esac
+    i=$((i + 1)); [ "$i" -ge 10 ] && exit 0
+    sleep 0.1
+  done
+  XDG_RUNTIME_DIR=$run systemctl --user reset-failed "$2.scope" 2>/dev/null
+  peak=$(printf '%s\n' "$s" | sed -n 's/^MemoryPeak=\([0-9]*\)$/\1/p')
+  max=$(printf '%s\n' "$s" | sed -n 's/^MemoryMax=\([0-9]*\)$/\1/p')
+  if [ -n "$peak" ] && [ -n "$max" ] && [ "$peak" -lt $((max / 100 * 95)) ]; then echo host; else echo cap; fi
+  exit 0
+fi
+
+unit=$1 max=$2 swap=$3
+shift 3
+case "$unit" in *[!A-Za-z0-9_.-]*|'') echo "argus-cap: bad unit name" >&2; exit 2 ;; esac
+case "$max$swap" in *[!0-9]*|'') echo "argus-cap: bad size" >&2; exit 2 ;; esac
+{ echo 900 > /proc/self/oom_score_adj; } 2>/dev/null
+
+# (a scope's command is not to have its $WORDS expanded; older systemds never did)
+scope() {
+  XDG_RUNTIME_DIR=$run systemd-run --user --scope -q $ex --slice=argus \
+    -p MemoryMax="$max" -p MemorySwapMax="$swap" -p OOMPolicy=kill "$@"
+}
+why= ex=
+if ! command -v systemd-run >/dev/null 2>&1; then why="there is no systemd-run"; else
+  systemd-run --help 2>/dev/null | grep -q -e --expand-environment && ex=--expand-environment=no
+  # try it first: a scope that could not be made would fail the job
+  # shellcheck disable=SC2016
+  scope sh -c 'read -r m < "/sys/fs/cgroup$(sed -n s/^0:://p /proc/self/cgroup)/memory.max" && [ "$m" != max ]' \
+    </dev/null >/dev/null 2>&1 || why="systemd can not limit the user's memory"
+fi
+if [ -n "$why" ]; then
+  echo "argus: no memory cap on this job: $why on $(uname -n)" >&2
+  exec "$@"
+fi
+# CMD gets its environment as it was
+if [ -z "${XDG_RUNTIME_DIR+x}" ]; then set -- env -u XDG_RUNTIME_DIR "$@"; fi
+export XDG_RUNTIME_DIR="$run"
+exec systemd-run --user --scope -q $ex --slice=argus --unit="$unit" \
+  -p MemoryMax="$max" -p MemorySwapMax="$swap" -p OOMPolicy=kill -- "$@"

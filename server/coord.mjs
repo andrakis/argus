@@ -2,7 +2,7 @@
 // (app.mjs), no SQL here (store.mjs), and no placing (sched.mjs).
 import os from 'node:os';
 import { place } from './sched.mjs';
-import { expandHome, fillPattern, age } from '../lib/util.mjs';
+import { expandHome, fillPattern, age, parseSize } from '../lib/util.mjs';
 import { fileLocks, lockHolders } from '../lib/procs.mjs';
 
 const LIVE = new Set(['waiting', 'granted', 'running']);
@@ -41,6 +41,13 @@ export function copyPaths(hc, j) {
   return { from: top, to, runDir: sub ? `${to}/${sub}` : to, env: hc.copy.env };
 }
 
+// a job's --mem: enough to start anything at all
+function sizeOf(v) {
+  const n = parseSize(v);
+  if (!(n >= 16 * 2 ** 20)) throw new Error(`mem: at least 16M, not ${v}`);
+  return n;
+}
+
 export function normalizeConfig(c) {
   const hosts = (c.hosts || []).map((h, i) => ({
     slots: 2, cores: c.defaults?.cores ?? 3, nice: 10, overcommit: 1,
@@ -50,6 +57,10 @@ export function normalizeConfig(c) {
     slotLocks: (h.slotLocks || []).map(expandHome),
     runner: h.runner || '$HOME/opt/argus/bin/argus-remote-run',
     slow: kinds(h.slow, `host ${h.name}: slow`),
+    mem: parseSize(h.mem ?? c.defaults?.mem) || null,       // a job's memory cap there, unless it asks otherwise
+    swap: parseSize(h.swap) || 0,                           // ... and the swap it may use beyond it
+    memReserve: parseSize(h.memReserve ?? '256M'),          // never promised to jobs
+    memOver: parseSize(h.memOver) || 0,                     // ... and what may be promised beyond what is free (swap would carry it)
     copy: copyConfig(h),
     projects: h.projects ? [].concat(h.projects).map(String) : null,
     tags: h.tags ? [].concat(h.tags).map(String) : null,
@@ -170,6 +181,7 @@ export class Coordinator {
       slot: kind === 'hold' ? false : spec.slot !== false,
       remoteOk: !!spec.remoteOk, onlyHost: spec.onlyHost || null, movedTo: null,
       heavy: kind === 'hold' ? [] : kinds(spec.heavy, 'heavy'),
+      mem: kind === 'hold' || spec.mem == null ? null : sizeOf(spec.mem), cap: null,   // asked for; the cap where it runs
       gitTop: kind === 'hold' ? null : (spec.gitTop ? String(spec.gitTop) : null),
       tags: [...new Set([].concat(spec.tags || []).map(String).filter(t => /^[\w.:-]{1,40}$/.test(t)))],
       envPass: kind === 'hold' ? [] : [].concat(spec.envPass || []).map(String).filter(n => /^[A-Za-z_][A-Za-z0-9_]*$/.test(n)),
@@ -192,12 +204,21 @@ export class Coordinator {
       this.event({ kind: 'resumed', jobId: j.id, host: r.host, text: `${j.id} came back running on ${r.host} (was ${r.oldId || '?'}): ${describe(j)}` });
       return j;
     }
+    j.usualMem = this.usualMem(j);
     this.jobs.set(j.id, j);
     this.touch(j);
     this.event({ kind: 'queued', jobId: j.id, text: `${j.id} queued by ${who}: ${describe(j)}` });
     if (j.project && j.argv) this.store.typical(j.project, j.argv).then(s => { if (s) { j.typical = s; this.touch(j); } }).catch(() => {});
     this.schedule();
     return j;
+  }
+
+  // the most its last good runs (five at most, of those still remembered) used, or null
+  usualMem(j) {
+    if (!j.project || !j.argv) return null;
+    const key = JSON.stringify(j.argv);
+    const runs = this.recent.filter(r => r.peakMem && r.rc === 0 && r.project === j.project && JSON.stringify(r.argv) === key).slice(0, 5);
+    return runs.length ? Math.max(...runs.map(r => r.peakMem)) : null;
   }
 
   get(id) { return this.jobs.get(id) || this.recent.find(j => j.id === id) || null; }
@@ -211,6 +232,7 @@ export class Coordinator {
       cores: j.cores, slot: j.slot, remoteOk: j.remoteOk, onlyHost: j.onlyHost, movedTo: j.movedTo, heavy: j.heavy || [], tags: j.tags || [],
       host: j.host, slotIndex: j.slotIndex, main: h ? !!h.main : null,
       ssh: h && !h.main ? h.ssh : null, runner: h && !h.main ? h.runner : null, nice: h ? h.nice : null,
+      cap: j.cap || null, swap: h ? h.swap : 0, used: j.state === 'running' ? j.used ?? null : null, peakMem: j.peakMem || null, oom: j.oom || null,
       copy: h && h.copy && j.gitTop ? copyPaths(h, j) : null, gitTop: j.gitTop || null,
       slotLock: h && j.slotIndex != null ? h.slotLocks[j.slotIndex] || null : null,
       folderLockFile: j.folderLock && this.config.folderLock && j.dir ? fillPattern(this.config.folderLock, j.dir) : null,
@@ -265,7 +287,7 @@ export class Coordinator {
     const h = this.hosts.get(j.host);
     if (h && j.slotIndex != null) h.blocked.set(j.slotIndex, this.now() + 15000);
     this.event({ kind: 'conflict', jobId: id, host: j.host, text: `${id} could not take ${j.host} slot ${j.slotIndex} or its folder: ${why}` });
-    Object.assign(j, { state: 'waiting', host: null, slotIndex: null, grantedAt: null, startedAt: null, pid: null, sid: null, pstart: null, stop: false });
+    Object.assign(j, { state: 'waiting', host: null, slotIndex: null, grantedAt: null, startedAt: null, pid: null, sid: null, pstart: null, stop: false, cap: null, used: null });
     this.touch(j);
     this.schedule();
   }
@@ -280,9 +302,10 @@ export class Coordinator {
     this.schedule();
   }
 
-  done(id, { rc, note } = {}) {
+  done(id, { rc, note, oom } = {}) {
     const j = this.jobs.get(id);
     if (!j) return;
+    if (oom === 'cap' || oom === 'host') j.oom = oom;
     const ran = j.startedAt ? ` after ${age((this.now() - j.startedAt) / 1000)}` : '';
     const state = j.cancel ? 'cancelled' : 'done';
     this.event({ kind: state, jobId: id, host: j.host, text: `${id} ${state === 'cancelled' ? 'cancelled' : 'ended'}${ran}${rc != null ? `, status ${rc}` : ''}${note ? `: ${note}` : ''}` });
@@ -350,6 +373,10 @@ export class Coordinator {
     for (const r of rep.runs || []) {
       const j = this.jobs.get(r.id);
       if (j && j.host === name && r.sid && j.sid !== r.sid) { j.sid = r.sid; }
+    }
+    for (const [id, n] of Object.entries(rep.jobMem || {})) {
+      const j = this.jobs.get(id);
+      if (j && j.host === name && Number.isFinite(n)) { j.used = n; j.peakMem = Math.max(j.peakMem || 0, n); }
     }
     const killed = new Set(rep.killed || []);
     h.kills = h.kills.filter(k => !killed.has(k.jobId) && this.now() - k.at < 120000);
@@ -452,6 +479,8 @@ export class Coordinator {
         name: hc.name, main: hc.main, slots: hc.slots, cores: hc.cores, shares: hc.shares,
         overcommit: hc.overcommit, state: h.state, fresh, slow: hc.slow, copy: !!hc.copy, projects: hc.projects, tags: hc.tags,
         cpus: fresh ? h.report.cpus : null, busy: fresh ? h.report.busy : null,
+        mem: hc.mem, memReserve: hc.memReserve, memOver: hc.memOver,
+        memTotal: fresh ? h.report.mem?.total ?? null : null, memAvail: fresh ? h.report.mem?.available ?? null : null,
         mountsOk: fresh ? h.report.mountsOk !== false : null,
         heldSlots: this.heldSlots.get(hc.name) || [], blockedSlots: [...h.blocked.keys()],
       };
@@ -476,6 +505,7 @@ export class Coordinator {
           const j = this.jobs.get(g.id);
           const t = this.now();
           Object.assign(j, { host: g.host, slotIndex: g.slotIndex, grantedAt: t, reason: null });
+          j.cap = j.kind === 'hold' ? null : j.mem ?? this.hostConfig(g.host).mem;
           if (j.cores == null) j.cores = j.slot ? this.hostConfig(g.host).cores : 0;
           if (j.kind === 'hold') { j.state = 'running'; j.startedAt = t; } else j.state = 'granted';
           this.event({ kind: 'granted', jobId: j.id, host: g.host,
@@ -518,7 +548,7 @@ export class Coordinator {
           fresh, reportAge: r ? Math.round((t - h.reportAt) / 1000) : null,
           cpus: r?.cpus ?? null, busy: r?.busy ?? null, load: r?.load ?? null, mem: r?.mem ?? null,
           disk: r?.disk ?? null, mountsOk: r?.mountsOk ?? null, uptime: r?.uptime ?? null, cpuModel: r?.cpuModel ?? null,
-          argusCores: this.argusCores(hc.name), quiet: this.quiet.has(hc.name),
+          memCap: hc.mem, argusCores: this.argusCores(hc.name), quiet: this.quiet.has(hc.name),
           heldOutside: this.heldSlots.get(hc.name) || [],
           top: (r?.top || []).map(p => ({ ...p, job: sidJob.get(`${hc.name}:${p.sid}`) || null })),
           hist: fresh ? h.hist || [] : [],

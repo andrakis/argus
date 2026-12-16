@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { makeStore } from './stores.mjs';
 import { Coordinator } from '../server/coord.mjs';
@@ -306,6 +306,72 @@ test('a job queued without --remote-ok, or for one host, cannot be moved elsewhe
     for (const j of [pinned, one]) coord.cancel(j.id, 'test');
   } finally {
     coord.setHostState('main', 'active', 'test');
+  }
+});
+
+// a program that takes far more than its cap, with a detached one beside it
+const EATER = `require('child_process').spawn('sleep', ['47.5'], { detached: true, stdio: 'ignore' });
+  setTimeout(() => { const a = []; for (let i = 0; i < 60; i++) a.push(Buffer.alloc(10 << 20, 1)); console.log('survived'); }, 300);`;
+const canCap = spawnSync(path.join(ROOT, 'bin', 'argus-cap'), ['argus-test-probe', String(64 << 20), '0', 'true']).stderr.toString() === '';
+
+for (const where of ['main', 'vm']) {
+  test(`a job past its memory cap is stopped whole, and says so (${where})`, { skip: !canCap && 'no memory caps here' }, async () => {
+    if (where === 'vm') coord.setHostState('main', 'drain', 'test');
+    try {
+      const r = await cli(['run', '--remote-ok', '--mem', '150M', '--dir', dir(`mem-${where}`), '--', process.execPath, '-e', EATER]);
+      assert.equal(r.code, 137, r.err);
+      assert.match(r.err, new RegExp(`on ${where}.*memory cap 150 MB`));
+      assert.match(r.err, /STOPPED AT ITS MEMORY CAP.*150 MB.*not a test failure.*--mem SIZE/);
+      assert.doesNotMatch(r.out, /survived/);
+      const j = ended(/(j\d+)/.exec(r.err)[1]);
+      assert.equal(j.rc, 137); assert.equal(j.oom, 'cap'); assert.match(j.note, /stopped at its memory cap \(150 MB\)/);
+      assert.equal(coord.view(j).oom, 'cap');
+      // the detached one went too
+      const left = fs.readdirSync('/proc').filter(p => { try { return fs.readFileSync(`/proc/${p}/cmdline`, 'utf8') === 'sleep\x0047.5\0'; } catch { return false; } });
+      assert.deepEqual(left, []);
+    } finally { coord.setHostState('main', 'active', 'test'); }
+  });
+
+  test(`under its cap a job keeps its environment, status and slot lock (${where})`, { skip: !canCap && 'no memory caps here' }, async () => {
+    if (where === 'vm') coord.setHostState('main', 'drain', 'test');
+    try {
+      const sh = 'echo "$XTEST|$1|${ARGUS_MEM-none}|$(cat /proc/self/oom_score_adj)"; cat "/sys/fs/cgroup$(sed s/^0::// /proc/self/cgroup)/memory.max"; exit 7';
+      const r = await cli(['run', '--remote-ok', '--mem', '200M', '--dir', dir(`cap-${where}`), '--', 'sh', '-c', sh, 'x', '$HOME %h'], { XTEST: 'a b' });
+      assert.equal(r.code, 7, r.err);
+      assert.equal(r.out, `a b|$HOME %h|none|900\n${200 << 20}\n`);
+    } finally { coord.setHostState('main', 'active', 'test'); }
+  });
+}
+
+test('where memory can not be limited, a job runs without a cap and says so', async () => {
+  const r = await cli(['run', '--mem', '200M', '--dir', dir('nocap'), '--', 'echo', 'ran'], { XDG_RUNTIME_DIR: path.join(TMP, 'none') });
+  assert.equal(r.code, 0, r.err);
+  assert.equal(r.out, 'ran\n');
+  assert.match(r.err, /no memory cap on this job/);
+});
+
+test('a job gets its host\'s cap unless it asks, and its peak is kept for the next run', async () => {
+  coord.setConfig({ ...config(), hosts: config().hosts.map(h => ({ ...h, mem: '1G' })) }, 'test');
+  coord.setHostState('main', 'drain', 'test');
+  try {
+    const spec = { argv: ['make', 'it'], project: 'p', dir: dir('peak') };
+    const a = coord.createJob(spec, 'test');
+    coord.setHostState('main', 'active', 'test');
+    assert.equal(a.cap, 2 ** 30);
+    coord.started(a.id, { pid: 1, sid: 1, pstart: 1 });
+    const rep = n => coord.report('main', { cpus: 4, busy: 0, mem: { total: 8 * 2 ** 30, available: 6 * 2 ** 30 }, jobMem: { [a.id]: n } });
+    rep(5e8); rep(3e8);
+    assert.equal(a.used, 3e8); assert.equal(a.peakMem, 5e8);
+    coord.done(a.id, { rc: 0 });
+    coord.setHostState('main', 'drain', 'test');
+    const b = coord.createJob(spec, 'test');
+    assert.equal(b.usualMem, 5e8);
+    coord.cancel(b.id, 'test');
+    assert.throws(() => coord.createJob({ ...spec, mem: 5 }, 'test'), /at least 16M/);
+  } finally {
+    coord.hosts.get('main').report = null;
+    coord.setHostState('main', 'active', 'test');
+    coord.setConfig(config(), 'test');
   }
 });
 

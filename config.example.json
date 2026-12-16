@@ -8,7 +8,8 @@
   "defaults": {
     "cores": 3,
     "limit": 14400,
-    "report": 7200
+    "report": 7200,
+    "mem": "2G"
   },
   "hosts": [
     {

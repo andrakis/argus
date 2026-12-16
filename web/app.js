@@ -131,6 +131,7 @@ function paceCell(j, n) {
   return [sp(['', 'wn', 'bad'][p.level], age(p.e).padStart(6)), ' ', meter(p.fill, n, LEVEL_COL[p.level]), ' ', sp('dim', what)];
 }
 function result(j) {
+  if (j.oom) return ['bad', j.oom === 'cap' ? '✗ mem cap' : '✗ host OOM'];
   if (j.state === 'done') return j.rc === 0 || j.rc == null ? ['ok', '✓ done'] : ['bad', `✗ ${j.rc}`];
   return j.state === 'cancelled' ? ['wn', '− cancelled'] : ['bad', `✗ ${j.state}`];
 }
@@ -226,11 +227,20 @@ function drawGraphs(s) {
   }
 }
 
+// what it uses of its memory cap
+function memCell(j) {
+  if (!j.cap) return h('td', { class: 'dim' }, '–');
+  const g = b => (b / 2 ** 30).toFixed(1), f = j.used != null ? j.used / j.cap : 0;
+  return h('td', { class: f > 0.95 ? 'bad' : f > 0.8 ? 'wn' : '', title: 'memory used, of its cap: at the cap the whole job is stopped' },
+    j.used != null ? g(j.used) : '?', sp('dim', `/${g(j.cap)}G`));
+}
+
 function runningTable(s, run) {
   if (!run.length) return h('div', { class: 'empty' }, 'nothing running');
+  const mem = run.some(j => j.cap);       // a column only where jobs have caps
   return h('table', {},
-    h('colgroup', {}, ['2ch', '7ch', '10ch', '30ch', '', '12ch', '9ch'].map(w => h('col', { style: w ? { width: w } : {} }))),
-    h('tr', {}, ['', 'job', 'where', 'for', 'command', 'folder', ''].map(t => h('th', {}, t))),
+    h('colgroup', {}, ['2ch', '7ch', '10ch', '30ch', ...(mem ? ['10ch'] : []), '', '12ch', '9ch'].map(w => h('col', { style: w ? { width: w } : {} }))),
+    h('tr', {}, ['', 'job', 'where', 'for', ...(mem ? ['memory'] : []), 'command', 'folder', ''].map(t => h('th', {}, t))),
     run.map(j => {
       const p = pace(j);
       return h('tr', { class: p.level === 2 ? 'alarm' : '' },
@@ -238,6 +248,7 @@ function runningTable(s, run) {
         h('td', { class: 't' }, j.id),
         h('td', {}, j.host || '–', j.slotIndex != null ? sp('dim', `·${j.slotIndex}`) : null),
         h('td', {}, paceCell(j, 10)),
+        mem ? memCell(j) : null,
         h('td', { title: fullCmd(j) }, j.stop ? h('span', { class: 'tag paused' }, 'stopped') : null, j.cancel ? h('span', { class: 'tag quiet' }, 'cancelling') : null,
           j.stop || j.cancel ? ' ' : null, cmdText(j)),
         h('td', { class: 'dim', title: j.dir || '' }, dirOf(j)),

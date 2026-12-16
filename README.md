@@ -29,7 +29,7 @@ Ctrl+C behave as if run directly.
 ## Quick look
 
 ```
-argus run [--needs chrome-9222] [--remote-ok] [--heavy network] [--host H] [--no-slot] -- CMD...
+argus run [--needs chrome-9222] [--remote-ok] [--heavy network] [--mem 3G] [--host H] [--no-slot] -- CMD...
 argus hold chrome-9222 --for 30m     # take a resource by hand; argus release ID
 argus status                         # machines, resources, running and waiting jobs
 argus cancel ID | move ID HOST | drain HOST | pause HOST | resume HOST

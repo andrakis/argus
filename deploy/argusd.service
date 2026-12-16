@@ -12,6 +12,8 @@ ExecReload=/bin/kill -HUP $MAINPID
 Restart=on-failure
 RestartSec=3
 NoNewPrivileges=true
+# the kernel, out of memory, takes the jobs first (argus-cap gives them 900)
+OOMScoreAdjust=100
 UMask=0077
 
 [Install]
