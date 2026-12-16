@@ -41,7 +41,7 @@ export function place({ hosts, resources, jobs, busyFolders = [] }) {
       blocked: new Set(h.blockedSlots || []),
       argusCores: 0,
       running: 0,
-      live: 0,        // jobs there, with a slot or not
+      jobMem: 0,      // memory the jobs there use now
       promised: 0,    // memory they may still grow into, under their caps
     });
   }
@@ -56,7 +56,7 @@ export function place({ hosts, resources, jobs, busyFolders = [] }) {
       if (j.slot && j.slotIndex != null) h.used.add(j.slotIndex);
       if (j.slot) h.argusCores += j.cores ?? h.cores ?? 0;
       if (j.slot) h.running++;
-      if (j.kind !== 'hold') { h.live++; h.promised += Math.max(0, expects(j.cap, j.usualMem) - (j.used || 0)); }
+      if (j.kind !== 'hold') { h.jobMem += j.used || 0; h.promised += Math.max(0, expects(j.cap, j.usualMem) - (j.used || 0)); }
     }
     for (const n of j.needs || []) { const r = R.get(n); if (r) r.used++; }
     if (j.folderLock) folders.add(j.dir);
@@ -140,6 +140,9 @@ export function place({ hosts, resources, jobs, busyFolders = [] }) {
         } else if (!under(j.dir, h.shares)) { if (target) why.push(`${h.name} does not share ${j.dir}`); continue; }
         if (!h.fresh) { why.push(`${h.name} is not reporting`); continue; }
         if (h.mountsOk === false) { why.push(`${h.name} has lost its shared folders`); continue; }
+        // one that is known to need more than its cap there would only be stopped at it
+        const cap = j.mem ?? h.mem;
+        if (cap && j.usualMem * 1.25 > cap && !target) { why.push(`${h.name} caps it at ${sizeText(cap)}, and it has used ${sizeText(j.usualMem)}`); continue; }
         // a job that leans on what a worker is slow at goes elsewhere, unless sent there by name
         const slow = slowFor(h, j);
         if (slow.length && j.movedTo !== h.name && j.onlyHost !== h.name) { why.push(`${h.name} is slow at ${slow.join(' and ')}`); continue; }
@@ -150,8 +153,8 @@ export function place({ hosts, resources, jobs, busyFolders = [] }) {
       const room = memRoom(h, j);
       if (room) {
         why.push(room);
-        // it has its turn when those jobs end; with none there, waiting would only hold up the rest
-        if (h.live) blockedOn.push(h.name);
+        // it has its turn there when those jobs end, if it would fit then: else it would only hold up the rest
+        if (!memRoom({ ...h, memAvail: h.memAvail + h.jobMem, promised: 0 }, j)) blockedOn.push(h.name);
         continue;
       }
       if (!j.slot) { grant = { id: j.id, host: h.name, slotIndex: null }; break; }
@@ -174,7 +177,7 @@ export function place({ hosts, resources, jobs, busyFolders = [] }) {
     }
     grants.push(grant);
     const h = H.get(grant.host);
-    if (j.kind !== 'hold') { h.live++; h.promised += expects(j.mem ?? h.mem, j.usualMem); }
+    if (j.kind !== 'hold') { h.promised += expects(j.mem ?? h.mem, j.usualMem); }
     if (grant.slotIndex != null) { h.used.add(grant.slotIndex); h.argusCores += j.cores ?? h.cores ?? 0; h.running++; }
     for (const n of needs) {
       const r = R.get(n);

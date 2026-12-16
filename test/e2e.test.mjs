@@ -367,6 +367,11 @@ test('a job gets its host\'s cap unless it asks, and its peak is kept for the ne
     const b = coord.createJob(spec, 'test');
     assert.equal(b.usualMem, 5e8);
     coord.cancel(b.id, 'test');
+    // stopped at its cap: it needs that much at least
+    coord.recent.find(j => j.id === a.id).oom = 'cap';
+    const c = coord.createJob(spec, 'test');
+    assert.equal(c.usualMem, 2 ** 30);
+    coord.cancel(c.id, 'test');
     assert.throws(() => coord.createJob({ ...spec, mem: 5 }, 'test'), /at least 16M/);
   } finally {
     coord.hosts.get('main').report = null;

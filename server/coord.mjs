@@ -213,12 +213,14 @@ export class Coordinator {
     return j;
   }
 
-  // the most its last good runs (five at most, of those still remembered) used, or null
+  // the most its last good runs (five at most, of those still remembered) used, or null;
+  // one stopped at its cap counts too: it needs that much at least
   usualMem(j) {
     if (!j.project || !j.argv) return null;
     const key = JSON.stringify(j.argv);
-    const runs = this.recent.filter(r => r.peakMem && r.rc === 0 && r.project === j.project && JSON.stringify(r.argv) === key).slice(0, 5);
-    return runs.length ? Math.max(...runs.map(r => r.peakMem)) : null;
+    const used = r => (r.oom === 'cap' ? r.cap : r.rc === 0 ? r.peakMem : null);
+    const runs = this.recent.filter(r => used(r) && r.project === j.project && JSON.stringify(r.argv) === key).slice(0, 5);
+    return runs.length ? Math.max(...runs.map(used)) : null;
   }
 
   get(id) { return this.jobs.get(id) || this.recent.find(j => j.id === id) || null; }

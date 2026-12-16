@@ -151,7 +151,8 @@ too, and nothing else. The job's output, `argus recent` and the page say so, and
   its own systemd). Elsewhere a job runs without a cap, and says so when it starts.
 - A job starts only on a host with the memory to spare: a quarter more than the last good runs of
   the same command used, or its whole cap when there are none, beside what running jobs may still
-  grow into. To choose `mem`, look at the peaks in `argus recent`.
+  grow into. Give a small worker a smaller `mem`: a job that has used more than that (or was
+  stopped at it) goes elsewhere the next time, unless sent there by name. To choose `mem`, look at the peaks in `argus recent`.
 - Jobs are also first in line when a whole machine runs out: they have an `oom_score_adj` of 900, the
   agent and `argusd` 100.
 - A worker needs this version's `argus-remote-run` (`sh deploy/push-worker.sh`); an older one

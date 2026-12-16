@@ -150,6 +150,25 @@ test('an older job waiting for memory has its turn before a younger, smaller one
   assert.match(r.reasons.get(young.id), /an older job is waiting for main/);
 });
 
+test('a small worker is passed over by a job known to need more than its cap, and held up by none that could never fit', () => {
+  const full = [0, 1, 2].map(i => job({ state: 'running', host: 'main', slotIndex: i, dir: `/src/r${i}`, cap: 1, used: 1 }));
+  const small = host('small', { mem: 1 * GB, memTotal: 6 * GB, memAvail: 1.5 * GB, memReserve: 0.25 * GB });
+  const hosts = [main(roomy()), small];
+  const big = job({ dir: '/src/k1', remoteOk: true, usualMem: 1.7 * GB });
+  const asks = job({ dir: '/src/k2', remoteOk: true, mem: 3 * GB });       // more than it has, even empty
+  const fits = job({ dir: '/src/k3', remoteOk: true }), next = job({ dir: '/src/k4', remoteOk: true });
+  // (a job there already, so the host is not empty)
+  const there = job({ state: 'running', host: 'small', slotIndex: 0, dir: '/src/r9', cap: 0.2 * GB, used: 0.2 * GB });
+  const r = place({ hosts, resources: [], jobs: [...full, there, big, asks, fits, next] });
+  assert.deepEqual(r.grants.map(g => [g.id, g.host]), [[fits.id, 'small']]);
+  assert.match(r.reasons.get(big.id), /small caps it at 1 GB, and it has used 1.7 GB/);
+  // and with a place on the main host, what does not fit the worker goes there at once
+  const r2 = place({ hosts: [small, main(roomy())], resources: [], jobs: [big, asks] });
+  assert.deepEqual(r2.grants.map(g => [g.id, g.host]), [[big.id, 'main']]);
+  const r3 = place({ hosts: [small, main(roomy())], resources: [], jobs: [asks] });
+  assert.deepEqual(r3.grants.map(g => [g.id, g.host]), [[asks.id, 'main']]);
+});
+
 test('with no cap, or nothing known of a host, memory does not hold a job back', () => {
   for (const o of [roomy({ mem: null, memAvail: 0 }), roomy({ memAvail: null, memTotal: null })]) {
     assert.equal(place({ hosts: [main(o)], resources: [], jobs: [job({ dir: '/src/n' })] }).grants.length, 1);
