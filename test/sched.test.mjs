@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { place, expects } from '../server/sched.mjs';
+import { place, expects, grows } from '../server/sched.mjs';
 
 const host = (name, o = {}) => ({ name, main: false, slots: 2, cores: 3, cpus: 10, busy: 0, shares: ['/src'], state: 'active', fresh: true, mountsOk: true, ...o });
 const main = (o = {}) => host('main', { main: true, slots: 3, shares: [], ...o });
@@ -112,9 +112,12 @@ const roomy = (o = {}) => ({ mem: 2 * GB, memTotal: 8 * GB, memAvail: 5 * GB, me
 
 test('a job starts only where there is memory for its cap, counting what the jobs there may grow into', () => {
   const a = job({ dir: '/src/m1' }), b = job({ dir: '/src/m2' }), c = job({ dir: '/src/m3' });
-  const r = place({ hosts: [main(roomy())], resources: [], jobs: [a, b, c] });
+  const r = place({ hosts: [main(roomy({ memAvail: 4 * GB }))], resources: [], jobs: [a, b, c] });
   assert.deepEqual(r.grants.map(g => g.id), [a.id, b.id]);
-  assert.match(r.reasons.get(c.id), /main has 768 MB of memory to give, and it needs 2 GB/);
+  assert.match(r.reasons.get(c.id), /main has 1.8 GB of memory to give, and it needs 2 GB/);
+  // (an unknown one counts for half its cap once it runs; one that asked for its cap, for all of it)
+  assert.equal(grows(2 * GB, {}), GB);
+  assert.equal(grows(2 * GB, { mem: 2 * GB }), 2 * GB);
   // one that has grown already is in what is available: only the rest is kept for it
   const run = job({ state: 'running', host: 'main', slotIndex: 0, dir: '/src/r', cap: 2 * GB, used: 1.5 * GB });
   const r2 = place({ hosts: [main(roomy({ memAvail: 3 * GB }))], resources: [], jobs: [run, job({ dir: '/src/m4' })] });

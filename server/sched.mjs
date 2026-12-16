@@ -56,7 +56,7 @@ export function place({ hosts, resources, jobs, busyFolders = [] }) {
       if (j.slot && j.slotIndex != null) h.used.add(j.slotIndex);
       if (j.slot) h.argusCores += j.cores ?? h.cores ?? 0;
       if (j.slot) h.running++;
-      if (j.kind !== 'hold') { h.jobMem += j.used || 0; h.promised += Math.max(0, expects(j.cap, j.usualMem) - (j.used || 0)); }
+      if (j.kind !== 'hold') { h.jobMem += j.used || 0; h.promised += Math.max(0, grows(j.cap, j) - (j.used || 0)); }
     }
     for (const n of j.needs || []) { const r = R.get(n); if (r) r.used++; }
     if (j.folderLock) folders.add(j.dir);
@@ -177,7 +177,7 @@ export function place({ hosts, resources, jobs, busyFolders = [] }) {
     }
     grants.push(grant);
     const h = H.get(grant.host);
-    if (j.kind !== 'hold') { h.promised += expects(j.mem ?? h.mem, j.usualMem); }
+    if (j.kind !== 'hold') { h.promised += grows(j.mem ?? h.mem, j); }
     if (grant.slotIndex != null) { h.used.add(grant.slotIndex); h.argusCores += j.cores ?? h.cores ?? 0; h.running++; }
     for (const n of needs) {
       const r = R.get(n);
@@ -194,6 +194,13 @@ export function place({ hosts, resources, jobs, busyFolders = [] }) {
 export function expects(cap, usual) {
   if (!cap) return 0;
   return usual ? Math.min(cap, Math.max(usual * 1.25, 256 * 2 ** 20)) : cap;
+}
+
+// What a job that runs is taken to grow to. One nothing is known of, under a cap it
+// did not ask for, counts for half of it: few come near, and were every one kept its
+// whole cap, slots would stand idle.
+export function grows(cap, j) {
+  return j.usualMem || j.mem ? expects(cap, j.usualMem) : (cap || 0) / 2;
 }
 
 // Is there memory on this host for the job, with every job there free to grow to
