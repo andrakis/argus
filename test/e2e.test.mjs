@@ -406,9 +406,9 @@ test('a job must be started on the main host; a hold may come from anywhere', as
 });
 
 test('the state carries each host\'s last CPU readings, a bounded number, and as many ended jobs as asked', async () => {
-  for (let i = 0; i < 130; i++) coord.report('far', { cpus: 4, busy: i === 129 ? 2 : 1, mountsOk: true });
+  for (let i = 0; i < 370; i++) coord.report('far', { cpus: 4, busy: i === 369 ? 2 : 1, mountsOk: true });
   const far = coord.snapshot().hosts.find(x => x.name === 'far');
-  assert.equal(far.hist.length, 120);
+  assert.equal(far.hist.length, 360);
   assert.equal(far.hist.at(-1), 0.5);
   assert.equal(far.hist.at(-2), 0.25);
   assert.ok(coord.snapshot().recent.length > 1, 'some jobs have ended by now');

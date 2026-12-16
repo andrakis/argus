@@ -7,7 +7,7 @@ import { fileLocks, lockHolders } from '../lib/procs.mjs';
 
 const LIVE = new Set(['waiting', 'granted', 'running']);
 const FRESH_MS = 20000;
-const HIST = 120;               // CPU readings kept a host for the page: 10 minutes at the agent's 5 s
+const HIST = 360;               // CPU readings kept a host for the page: 30 minutes at the agent's 5 s, to fill a wide box
 export const SLOW_KINDS = ['cpu', 'network'];
 
 // a list of 'cpu' / 'network' (a string with commas will do)

@@ -35,8 +35,22 @@ main { padding: 0 12px 30px; }
 .mach { --bc: var(--b-mach); } .run { --bc: var(--b-run); } .wait { --bc: var(--b-wait); }
 .done { --bc: var(--b-done); } .log { --bc: var(--b-log); } .res { --bc: var(--b-res); }
 .grid-m { display: grid; grid-template-columns: repeat(auto-fit, minmax(275px, 1fr)); column-gap: 12px; }
+/* the machines, and to their right those minimized to a line or two each */
+.machines { display: flex; column-gap: 12px; }
+.machines #hosts { flex: 1; min-width: 0; }
+#minis { flex: 0 0 25ch; }
+#mini-list { display: flex; flex-direction: column; gap: 6px; }
+button.mini { display: block; width: 100%; text-align: left; font-size: inherit; line-height: 1.5; padding: 1px .8ch; }
+button.mini .nm { display: flex; justify-content: space-between; gap: 1ch; }
+button.mini:hover .plus { color: var(--title); }
 .grid-2 { display: grid; grid-template-columns: 3fr 2fr; column-gap: 12px; }
 @media (max-width: 1100px) { .grid-2 { grid-template-columns: 1fr; } }
+@media (max-width: 760px) {
+  .machines { flex-direction: column; }
+  #minis { flex: none; }
+  #mini-list { flex-direction: row; flex-wrap: wrap; }
+  button.mini { width: 23ch; }
+}
 
 .ln { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .slotset { display: inline-block; vertical-align: top; max-width: calc(100% - 6ch); }   /* many slots wrap under each other */

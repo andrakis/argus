@@ -174,6 +174,32 @@ function slotChips(hst, run) {
   });
 }
 
+// Machines minimized here: kept in this browser, so it changes nobody else's page
+// (and nothing about the machine, which takes jobs as before).
+const MINI = 'argus.minimized';
+function minimized() {
+  try { const a = JSON.parse(localStorage.getItem(MINI)); return Array.isArray(a) ? a : []; } catch { return []; }
+}
+function setMini(name, on) {
+  localStorage.setItem(MINI, JSON.stringify([...minimized().filter(n => n !== name), ...(on ? [name] : [])]));
+  if (last) render(last);
+}
+addEventListener('storage', e => { if (e.key === MINI && last) render(last); });   // another tab did
+
+// a minimized machine: its name, its slots, and what is not as usual
+function miniHost(hst, run) {
+  const x = hostInfo(hst), mine = run.filter(j => j.host === hst.name);
+  const slots = Array.from({ length: hst.slots }, (_, k) => {
+    const j = mine.find(r => r.slotIndex === k);
+    return h('span', { style: { color: j ? LEVEL_COL[pace(j).level] : hst.heldOutside.includes(k) ? 'var(--warn)' : 'var(--faint)' } }, '▮');
+  });
+  return h('button', { class: `mini${x.down ? ' off' : ''}`, onclick: () => setMini(hst.name, false),
+    title: [`${hst.name}: ${x.label}`, ...mine.map(j => `${j.id}: ${cmdOf(j)}`), 'click to bring it back'].join('\n') },
+  h('div', { class: 'nm' }, sp('t', hst.name), sp('dim plus', '+')),
+  h('div', { class: 'ln' }, x.down && !mine.length ? sp('dim', 'not reporting')
+    : [slots, ' ', x.cls !== 'active' ? h('span', { class: `tag ${x.cls}` }, x.label) : sp('dim', x.cpu != null ? `cpu ${Math.round(x.cpu * 100)}%` : '')]));
+}
+
 function hostBox(hst, i, s, run) {
   const x = hostInfo(hst);
   const tags = [h('span', { class: `tag ${x.cls}` }, x.label), hst.main ? sp('dim', ' main') : null,
@@ -211,7 +237,8 @@ function hostBox(hst, i, s, run) {
   const keys = h('div', { class: 'bb' },
     hst.state !== 'active' ? h('button', { onclick: post('active'), title: 'take jobs again' }, 'resume') : null,
     hst.state === 'active' ? h('button', { onclick: post('drain'), title: 'take no new jobs; running ones finish' }, 'drain') : null,
-    hst.state !== 'pause' ? h('button', { class: 'danger', onclick: post('pause'), title: 'take no new jobs, and stop the running ones until resumed' }, 'pause') : null);
+    hst.state !== 'pause' ? h('button', { class: 'danger', onclick: post('pause'), title: 'take no new jobs, and stop the running ones until resumed' }, 'pause') : null,
+    h('button', { onclick: () => setMini(hst.name, true), title: 'make it small, at the side of this page; it takes jobs as before' }, 'minimize'));
   return h('section', { class: `box mach${x.down ? ' off' : ''}` },
     h('div', { class: 'bt' }, hst.name), h('div', { class: 'br' }, tags), body, keys);
 }
@@ -308,7 +335,10 @@ function resourceList(s) {
 }
 
 function renderMachines(s, run, wait) {
-  $('#hosts').replaceChildren(...s.hosts.map((x, i) => hostBox(x, i, s, run)));
+  const small = minimized(), minis = s.hosts.filter(x => small.includes(x.name));
+  $('#hosts').replaceChildren(...s.hosts.filter(x => !small.includes(x.name)).map((x, i) => hostBox(x, i, s, run)));
+  $('#minis').hidden = !minis.length;
+  $('#mini-list').replaceChildren(...minis.map(x => miniHost(x, run)));
   drawGraphs(s);
   const alarms = run.filter(j => pace(j).level === 2).length;
   $('#run-right').replaceChildren(h('span', {}, String(run.length), alarms ? sp('bad', ` · ◆ ${alarms} over 30m or 2× usual`) : null));
