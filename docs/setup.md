@@ -156,8 +156,13 @@ too, and nothing else. The job's output, `argus recent` and the page say so, and
   its own systemd). Elsewhere a job runs without a cap, and says so when it starts.
 - A job starts only on a host with the memory to spare: a quarter more than the last good runs of
   the same job used (the same command, less what only says how it runs: make's `-s`, `-j` and
-  `-o FILE`, a `sh -c` that only loads nvm first), or its whole cap when there are none, beside what running jobs may still
-  grow into (half the cap, for one with no such runs). Give a small worker a smaller `mem`: a job that has used more than that (or was
+  `-o FILE`, a `sh -c` that only loads nvm first), or half its cap when there are none (a cap is a
+  limit, not a measure), beside what running jobs may still grow into: a quarter more than their
+  last good runs, or the whole of a cap they asked for (half of one they did not) until they have
+  run five minutes, then twice the most they have used so far (512 MB at least), if that is less.
+- Processors likewise: a job counts the cores it asked for, else as many as its last good runs kept
+  busy, else the host's `cores`; once it has run a minute, as many as it has kept busy so far, if
+  fewer. Give a small worker a smaller `mem`: a job that has used more than that (or was
   stopped at it) goes elsewhere the next time, unless sent there by name. To choose `mem`, look at the peaks in `argus recent`.
 - The agent reads each job's scope every half second (its memory, less the page cache, and its
   processor time), and the scope leaves a note as it ends (in `$XDG_RUNTIME_DIR/argus-end`) for a
