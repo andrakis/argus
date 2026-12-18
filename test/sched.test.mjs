@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { place, expects, grows, coresOf, coresNow, cpuList } from '../server/sched.mjs';
+import { place, expects, grows, coresOf, coresNow, cpuList, memKept } from '../server/sched.mjs';
 
 const host = (name, o = {}) => ({ name, main: false, slots: 2, cores: 3, cpus: 10, busy: 0, shares: ['/src'], state: 'active', fresh: true, mountsOk: true, ...o });
 const main = (o = {}) => host('main', { main: true, slots: 3, shares: [], ...o });
@@ -358,4 +358,14 @@ test('a job kept off a host that could not take it goes elsewhere, for a while; 
   assert.match(place({ hosts: hosts.slice(0, 2), resources: [], jobs: [j], now: T }).reasons.get(j.id), /vm could not take it lately/);
   assert.deepEqual(place({ hosts, resources: [], jobs: [j], now: T + 120e3 }).grants.map(g => g.host), ['vm']);    // after a while
   assert.deepEqual(place({ hosts, resources: [], jobs: [{ ...j, movedTo: 'vm' }], now: T }).grants.map(g => g.host), ['vm']);
+});
+
+test('what a host keeps for its running jobs, as the page shows it', () => {
+  const T = 1e12;
+  const a = job({ state: 'running', host: 'main', dir: '/src/k1', cap: 3 * GB, mem: 3 * GB, used: 0.5 * GB, startedAt: T - 60e3 });   // asked: all of it, for now
+  const b = job({ state: 'running', host: 'main', dir: '/src/k2', cap: 2 * GB, used: 0.25 * GB, peakMem: 0.25 * GB, startedAt: T - 3600e3 });   // an hour: twice its most, 512 MB
+  const c = job({ state: 'running', host: 'vm', dir: '/src/k3', cap: 2 * GB, used: 0 });
+  const w = job({ dir: '/src/k4' });
+  assert.equal(memKept([a, b, c, w], 'main', T), 2.5 * GB + 0.25 * GB);
+  assert.equal(memKept([a, b, c, w], 'vm', T), 1 * GB);
 });

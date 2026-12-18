@@ -270,6 +270,10 @@ function hostBox(hst, i, s, run) {
     h('div', { class: 'ln' }, sp('lbl', 'cpu'), meter(x.cpu, 16), ' ', sp('t', `${Math.round(x.cpu * 100)}%`.padStart(4)), ' ',
       h('span', { class: 'dim', title: 'processors busy outside Argus' }, `${Math.max(0, hst.busy - hst.argusCores).toFixed(1)} other`)),
     h('div', { class: 'ln' }, sp('lbl', 'mem'), meter(x.mem, 16), ' ', hst.mem ? [sp('t', gb(x.memUsed)), sp('dim', `/${gb(hst.mem.total)}G`)] : '?'),
+    // what Argus holds back for the jobs running there, and what it can still give a job
+    hst.memGive != null ? h('div', { class: 'ln', title: 'kept: what the jobs running here may still grow into, under their caps (a job that has run five minutes is kept twice the most it has used); to give: free memory and what swap may carry, less that and a little held back. A job starts here when what it needs is no more than that.' },
+      sp('lbl', 'jobs'), sp('t', `${gb(hst.memKept || 0)}G`), sp('dim', ' kept · '),
+      sp(hst.memGive < 512 * 2 ** 20 ? 'wn' : 't', `${gb(hst.memGive)}G`), sp('dim', ' to give')) : null,
     h('div', { class: 'ln' }, sp('lbl', 'disk'), hst.disk ? [meter(x.disk, 16), ' ', sp(x.disk > .9 ? 'bad' : 't', `${gb(hst.disk.free)}G`), sp('dim', ' free')] : sp('dim', '–'),
       hst.mountsOk === false ? sp('bad', ' shares not mounted') : null),
     h('div', { class: 'ln' }, sp('lbl', 'load'), (hst.load || []).map(l => [loadText(l, hst.cpus), ' ']),

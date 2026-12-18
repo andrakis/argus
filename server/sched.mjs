@@ -279,6 +279,18 @@ export function grows(cap, j, now = null) {
   return Math.min(kept, Math.max(2 * j.peakMem, 512 * 2 ** 20));
 }
 
+// What the running jobs on a host are kept to grow into (a job waiting on jobs of its own
+// lends its room to them): as place() counts it, for the page
+export function memKept(jobs, host, now = null) {
+  const parents = new Set(jobs.filter(j => j.parent).map(j => j.parent));
+  let n = 0;
+  for (const j of jobs) {
+    if (j.host !== host || (j.state !== 'granted' && j.state !== 'running') || j.kind === 'hold' || parents.has(j.id)) continue;
+    n += Math.max(0, grows(j.cap, j, now) - (j.used || 0));
+  }
+  return n;
+}
+
 // Is there memory on this host for the job, with every job there free to grow to
 // what is kept for it? Why not, or null when there is (or nothing is known of it).
 export function memRoom(h, j) {

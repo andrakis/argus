@@ -1,7 +1,7 @@
 // The coordinator's state and rules: jobs, hosts, resources, leases. No HTTP here
 // (app.mjs), no SQL here (store.mjs), and no placing (sched.mjs).
 import os from 'node:os';
-import { place } from './sched.mjs';
+import { place, memKept } from './sched.mjs';
 import { expandHome, fillPattern, age, parseSize } from '../lib/util.mjs';
 import { fileLocks, lockHolders } from '../lib/procs.mjs';
 import { keyOf, keyFor } from './jobkey.mjs';
@@ -605,6 +605,13 @@ export class Coordinator {
           cpus: r?.cpus ?? null, busy: r?.busy ?? null, load: r?.load ?? null, mem: r?.mem ?? null,
           disk: r?.disk ?? null, mountsOk: r?.mountsOk ?? null, uptime: r?.uptime ?? null, cpuModel: r?.cpuModel ?? null,
           memCap: hc.mem, argusCores: this.argusCores(hc.name), quiet: this.quiet.has(hc.name),
+          // what its running jobs are kept to grow into, and what is left to give the next one
+          // (free memory, and what swap may carry, less those and what is held back)
+          ...(() => {
+            const kept = memKept([...this.jobs.values()], hc.name, t);
+            const give = fresh && r.mem ? Math.max(0, r.mem.available + (hc.memOver || 0) - (hc.memReserve || 0) - kept) : null;
+            return { memKept: kept, memGive: give };
+          })(),
           heldOutside: this.heldSlots.get(hc.name) || [],
           top: (r?.top || []).map(p => ({ ...p, job: sidJob.get(`${hc.name}:${p.sid}`) || null })),
           hist: fresh ? h.hist || [] : [],
