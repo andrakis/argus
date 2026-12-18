@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { place, expects, grows, coresOf, cpuList } from '../server/sched.mjs';
+import { place, expects, grows, coresOf, coresNow, cpuList } from '../server/sched.mjs';
 
 const host = (name, o = {}) => ({ name, main: false, slots: 2, cores: 3, cpus: 10, busy: 0, shares: ['/src'], state: 'active', fresh: true, mountsOk: true, ...o });
 const main = (o = {}) => host('main', { main: true, slots: 3, shares: [], ...o });
@@ -333,4 +333,19 @@ test('just after a start, a host that has not reported takes nothing, the main h
   assert.equal(r.grants.length, 0);
   assert.match(r.reasons.get(j.id), /main has not reported since Argus started/);
   assert.equal(place({ hosts: [main({ busy: null, cpus: null })], resources: [], jobs: [job({ dir: '/src/st2' })] }).grants.length, 1);
+});
+
+test('a running job counts the processors it has kept busy, once it has run a minute', () => {
+  const T = 1e12, h = { cores: 3, cpus: 10 };
+  const r = (o = {}) => ({ slot: true, cores: 3, startedAt: T - 10 * 60e3, cpuSec: 300, ...o });   // 10 min, 300 s: 0.5
+  assert.equal(coresNow(r(), h, T), 1);
+  assert.equal(coresNow(r({ cpuSec: 1500 }), h, T), 3);              // 2.5 busy: 3
+  assert.equal(coresNow(r({ cpuSec: 6000 }), h, T), 3);              // never more than it was given
+  assert.equal(coresNow(r({ startedAt: T - 30e3 }), h, T), 3);       // too soon to tell
+  assert.equal(coresNow(r({ cpuSec: null }), h, T), 3);
+  // three running on a host of 10 at half a processor each: a fourth of 3 goes, where it waited
+  const run = [0, 1, 2].map(i => job({ state: 'running', host: 'main', slotIndex: i, dir: `/src/b${i}`, startedAt: T - 10 * 60e3, cpuSec: 300 }));
+  const hosts = [main({ slots: 8, cpus: 10, busy: 5 })];
+  assert.equal(place({ hosts, resources: [], jobs: [...run, job({ dir: '/src/b9' })], now: T }).grants.length, 1);
+  assert.equal(place({ hosts, resources: [], jobs: [...run, job({ dir: '/src/b9' })] }).grants.length, 0);
 });

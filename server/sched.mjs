@@ -46,6 +46,15 @@ export function coresOf(j, h) {
   return h?.cores ?? 0;
 }
 
+// the processors a running job counts for: once it has run a minute, as many as it has
+// kept busy so far on average (its processor time over its time), if fewer
+export const BUSY_AFTER = 60e3;
+export function coresNow(j, h, now = null) {
+  const n = coresOf(j, h);
+  if (now == null || !j.startedAt || now - j.startedAt < BUSY_AFTER || j.cpuSec == null) return n;
+  return Math.min(n, Math.max(1, Math.ceil(j.cpuSec / ((now - j.startedAt) / 1000))));
+}
+
 // processors as taskset writes them: [0,1,2,5] -> "0-2,5"
 export function cpuList(cpus) {
   const v = [...cpus].sort((a, b) => a - b), out = [];
@@ -103,7 +112,7 @@ export function place({ hosts, resources, jobs, busyFolders = [], now = null }) 
       const parked = parents.has(j.id);
       if (parked && j.slot) h.parked++;
       if (j.slot && !parked) {
-        h.argusCores += coresOf(j, h);
+        h.argusCores += coresNow(j, h, now);
         for (const c of listCpus(j.pin)) h.pinned[c] = (h.pinned[c] || 0) + 1;
       }
       if (j.slot) h.running++;
