@@ -196,6 +196,10 @@ still be many times slower at a build: every file opened or made costs a round t
   left by a sender that went away goes after half an hour.
 - A job works on the shared folder as before when it is not in a git repository, or the worker can
   not make the copy; then `argus run` says why.
+- **What a copy leaves out:** a repository may list it in `.argus-mirror-skip` at its top, one
+  pattern a line, a path from the top (`*` and `?` within a name, `**` across names; a folder goes
+  with all it holds; `#` starts a comment): old builds, backups, what no job there reads. What a copy
+  already has of it is deleted there at its next copy.
 - `slow: ["network"]` then holds back only jobs that get no copy.
 
 The copies are in `~/argus-mirror` on the worker. `"mirror": { "keepFree": "4G", "maxCache": "12G" }`:

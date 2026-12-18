@@ -7,7 +7,7 @@ import crypto from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { scan, same, merge, sendTree, fetchTree } from '../lib/mirror.mjs';
+import { scan, same, merge, sendTree, fetchTree, skipList, skipped } from '../lib/mirror.mjs';
 import { spawnSync } from 'node:child_process';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -192,4 +192,26 @@ test('a job of its own: the usual copy is made like the folder, then cloned for 
   assert.equal(back.files, 1);
   assert.equal(p.r('build/out.txt'), 'made');
   assert.ok(!fs.existsSync(path.join(p.tree, 'build/out.txt')));
+});
+
+test('a repository lists what its copies leave out; what a copy had of it goes', async () => {
+  const p = pair();
+  p.w('a.c', 'a'); p.w('old-1.iso', 'big'); p.w('keep.iso', 'k'); p.w('sub/old-2.iso', 'deeper');
+  p.w('.prev/x/y', 'backup'); p.w('.prevb/z', 'backup too'); p.w('logs/a.log', 'l'); p.w('logs/keep.txt', 't');
+  // a first copy without the list: everything goes over
+  assert.equal((await p.send()).no, undefined);
+  assert.ok(fs.existsSync(path.join(p.tree, 'old-1.iso')));
+  p.w('.argus-mirror-skip', '# what the copies leave out\nold-*.iso\n/.prev*/\nlogs/*.log   # the logs\n\n');
+  const r = await p.send();
+  assert.equal(r.no, undefined);
+  const has = f => fs.existsSync(path.join(p.tree, f));
+  assert.deepEqual(['old-1.iso', '.prev', '.prevb', 'logs/a.log'].filter(has), [], 'left out, and gone from the copy');
+  assert.deepEqual(['a.c', 'keep.iso', 'sub/old-2.iso', 'logs/keep.txt', '.argus-mirror-skip'].filter(f => !has(f)), [], 'the rest is there');
+  // patterns: within a name, across names, a folder and what is in it
+  const all = new Map([['a', { t: 'd' }], ['a/b', { t: 'd' }], ['a/b/c.o', { t: 'f' }], ['a/x.o', { t: 'f' }], ['z.o', { t: 'f' }]]);
+  assert.deepEqual([...skipped(all, skipList(p.top)).keys()], [...all.keys()]);
+  fs.writeFileSync(path.join(p.top, '.argus-mirror-skip'), 'a/**/*.o\n');
+  assert.deepEqual([...skipped(all, skipList(p.top)).keys()], ['a', 'a/b', 'a/x.o', 'z.o']);
+  fs.writeFileSync(path.join(p.top, '.argus-mirror-skip'), 'a/b\n**.o\n');
+  assert.deepEqual([...skipped(all, skipList(p.top)).keys()], ['a']);
 });
