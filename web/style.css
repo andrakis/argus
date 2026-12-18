@@ -65,6 +65,10 @@ td .why { white-space: normal; }   /* why a job waits: all of it, over lines as 
 .tag.drained, .tag.paused, .tag.down { color: var(--bg); background: var(--g2); }
 .tag.quiet { color: var(--bg); background: var(--warn); }
 .procs { border-top: 1px dotted var(--faint); margin-top: 3px; padding-top: 2px; }
+/* a box folded to its title (click the title): ended, what happened */
+[data-fold] > .bt { cursor: pointer; }
+.box.folded > :not(.bt):not(.br) { display: none; }
+.box.folded { padding-top: .2em; padding-bottom: .2em; min-height: 0; }
 .sub { color: var(--dim); font-size: 12px; }
 .scroll { max-height: 290px; overflow: auto; }
 #waiting { max-height: 260px; }

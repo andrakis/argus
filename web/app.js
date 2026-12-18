@@ -184,7 +184,43 @@ function setMini(name, on) {
   localStorage.setItem(MINI, JSON.stringify([...minimized().filter(n => n !== name), ...(on ? [name] : [])]));
   if (last) render(last);
 }
-addEventListener('storage', e => { if (e.key === MINI && last) render(last); });   // another tab did
+addEventListener('storage', e => { if ((e.key === MINI || e.key === LINES) && last) render(last); });   // another tab did
+
+// How many of its busiest processes each machine box lists (its − and + buttons): kept in
+// this browser, like the minimized machines.
+const LINES = 'argus.procLines';
+const procLines = () => Math.min(20, Math.max(1, Number(localStorage.getItem(LINES)) || 6));
+function setLines(n) {
+  localStorage.setItem(LINES, String(Math.min(20, Math.max(1, n))));
+  if (last) render(last);
+}
+
+// Boxes folded to their title (ended, what happened: a click on the title), kept in this
+// browser too; folded until opened.
+const FOLD = 'argus.folded';
+function folded() {
+  try { const a = JSON.parse(localStorage.getItem(FOLD)); return Array.isArray(a) ? a : ['done', 'log']; } catch { return ['done', 'log']; }
+}
+function showFolds() {
+  const f = folded();
+  for (const box of document.querySelectorAll('[data-fold]')) {
+    const on = f.includes(box.dataset.fold);
+    box.classList.toggle('folded', on);
+    const t = box.querySelector('.bt');
+    t.title = on ? 'show it' : 'fold it away';
+    t.dataset.name ??= t.textContent;
+    t.textContent = `${t.dataset.name} ${on ? '▸' : '▾'}`;
+  }
+}
+for (const box of document.querySelectorAll('[data-fold]')) {
+  box.querySelector('.bt').addEventListener('click', () => {
+    const k = box.dataset.fold, f = folded();
+    localStorage.setItem(FOLD, JSON.stringify(f.includes(k) ? f.filter(x => x !== k) : [...f, k]));
+    showFolds();
+  });
+}
+addEventListener('storage', e => { if (e.key === FOLD) showFolds(); });
+showFolds();
 
 // a load average, coloured by how it stands against the processors there are
 const loadText = (l, cpus) => sp(l > cpus ? 'bad' : l > cpus * .7 ? 'wn' : 't', l.toFixed(2));
@@ -212,14 +248,15 @@ function hostBox(hst, i, s, run) {
     (hst.slow || []).map(k => h('span', { class: 'wn', title: `jobs marked --heavy ${k} go elsewhere${hst.mirror && k === 'network' ? ', unless they are in a repository: those work on a copy' : ''}` }, ` slow ${k}`)),
     hst.copy ? h('span', { class: 'dim', title: 'its jobs work on a copy of the folder' }, ' copies') : null,
     hst.mirror ? h('span', { class: 'dim', title: "its jobs work on its own copy of their repository; what they change is brought back" }, ' mirrors') : null];
-  const tops = (hst.top || []).filter(p => p.cpu >= 0.2).slice(0, 3).map(p => {
+  const lines = procLines();
+  const tops = (hst.top || []).filter(p => p.cpu >= 0.2).slice(0, lines).map(p => {
     const j = p.job && s.jobs.find(q => q.id === p.job);
     const short = p.short || (p.cmd.split(' ')[0].split('/').pop() || p.cmd);
     return h('div', { class: 'ln', title: [j && `${p.job}: ${cmdOf(j)}`, p.cmd, p.cwd].filter(Boolean).join('\n') },
       sp('dim', p.cpu.toFixed(1).padStart(4)), ' ', p.job ? sp('inf', p.job) : sp('wn', 'other'), ' ', short,
       j && cmdOf(j) !== short ? sp('dim', `  ${cmdOf(j)}`) : null);
   });
-  while (tops.length < 3) tops.push(h('div', { class: 'ln dim' }, tops.length ? ' ' : 'nothing busy'));
+  while (tops.length < lines) tops.push(h('div', { class: 'ln dim' }, tops.length ? ' ' : 'nothing busy'));
   const graph = h('div', { class: 'graph', 'data-host': hst.name });
   const body = x.down ? [
     graph,
@@ -244,7 +281,9 @@ function hostBox(hst, i, s, run) {
     hst.state !== 'active' ? h('button', { onclick: post('active'), title: 'take jobs again' }, 'resume') : null,
     hst.state === 'active' ? h('button', { onclick: post('drain'), title: 'take no new jobs; running ones finish' }, 'drain') : null,
     hst.state !== 'pause' ? h('button', { class: 'danger', onclick: post('pause'), title: 'take no new jobs, and stop the running ones until resumed' }, 'pause') : null,
-    h('button', { onclick: () => setMini(hst.name, true), title: 'make it small, at the side of this page; it takes jobs as before' }, 'minimize'));
+    h('button', { onclick: () => setMini(hst.name, true), title: 'make it small, at the side of this page; it takes jobs as before' }, 'minimize'),
+    h('button', { onclick: () => setLines(lines - 1), title: `list fewer of the busiest processes (${lines} now), in every machine's box` }, '−'),
+    h('button', { onclick: () => setLines(lines + 1), title: `list more of the busiest processes (${lines} now), in every machine's box` }, '+'));
   return h('section', { class: `box mach${x.down ? ' off' : ''}` },
     h('div', { class: 'bt' }, hst.name), h('div', { class: 'br' }, tags), body, keys);
 }
