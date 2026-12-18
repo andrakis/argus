@@ -276,7 +276,10 @@ export function memRoom(h, j) {
   if (!cap || h.memAvail == null) return null;
   const reserve = h.memReserve || 0;
   if (h.memTotal != null && cap > h.memTotal - reserve) return `${h.name} is too small for its ${sizeText(cap)} of memory`;
-  const need = expects(cap, j.usualMem);
+  // one never run before starts with room for half its cap (a cap is a limit, not a
+  // measure: few come near it); once running it is kept all of a cap it asked for until
+  // it has shown what it uses (grows), so the next ones still count it in full
+  const need = j.usualMem ? expects(cap, j.usualMem) : cap / 2;
   const free = h.memAvail + (h.memOver || 0) - reserve - (h.promised || 0);
   if (need <= free) return null;
   // how that comes about: what is free, and what running jobs may still grow into
@@ -289,7 +292,7 @@ export function memRoom(h, j) {
   if (h.promised) less.push(`${sizeText(h.promised)} kept for ${who} to grow into`);
   if (reserve) less.push(`${sizeText(reserve)} held back`);
   if (less.length) how += `, less ${less.join(' and ')}`;
-  const whole = j.usualMem ? `: its last good runs used up to ${sizeText(j.usualMem)}` : need >= cap ? ' (its whole cap: no good run of it yet)' : '';
+  const whole = j.usualMem ? `: its last good runs used up to ${sizeText(j.usualMem)}` : ' (half its cap: no good run of it yet)';
   return `${h.name} has ${sizeText(Math.max(0, free))} of memory to give, and it needs ${sizeText(need)}${whole}. Of ${how}`;
 }
 
