@@ -325,3 +325,11 @@ test('a job that has run a while is kept twice what it has used, not its whole c
   const r2 = place({ hosts, resources: [], jobs: [run({ startedAt: T - MIN }), big], now: T });
   assert.equal(r2.grants.length, 0);
 });
+
+test('just after a start, a host that has not reported takes nothing, the main host too', () => {
+  const j = job({ dir: '/src/st' });
+  const r = place({ hosts: [main({ starting: true, busy: null, cpus: null })], resources: [], jobs: [j] });
+  assert.equal(r.grants.length, 0);
+  assert.match(r.reasons.get(j.id), /main has not reported since Argus started/);
+  assert.equal(place({ hosts: [main({ busy: null, cpus: null })], resources: [], jobs: [job({ dir: '/src/st2' })] }).grants.length, 1);
+});

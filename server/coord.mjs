@@ -9,6 +9,7 @@ import { median } from './stores/base.mjs';
 
 const LIVE = new Set(['waiting', 'granted', 'running']);
 const FRESH_MS = 20000;
+const STARTING_MS = 30000;      // after a start, how long a host that has not reported yet takes nothing
 const HIST = 360;               // CPU readings kept a host for the page: 30 minutes at the agent's 5 s, to fill a wide box
 export const SLOW_KINDS = ['cpu', 'network'];
 
@@ -119,6 +120,7 @@ export class Coordinator {
   }
 
   async init() {
+    this.startedAt = this.now();
     const s = await this.store.load();
     this.seq = s.seq;
     const t = this.now();
@@ -523,7 +525,9 @@ export class Coordinator {
       const fresh = !!h.report && t - h.reportAt <= FRESH_MS;
       return {
         name: hc.name, main: hc.main, slots: hc.slots, cores: hc.cores, shares: hc.shares,
-        overcommit: hc.overcommit, state: h.state, fresh, slow: hc.slow, copy: !!hc.copy, mirror: !!hc.mirror, projects: hc.projects, tags: hc.tags,
+        overcommit: hc.overcommit, state: h.state, fresh,
+        // just started, and no word from its agent yet: nothing known of its memory or processors
+        starting: !fresh && this.startedAt != null && t - this.startedAt < STARTING_MS, slow: hc.slow, copy: !!hc.copy, mirror: !!hc.mirror, projects: hc.projects, tags: hc.tags,
         cpus: fresh ? h.report.cpus : null, busy: fresh ? h.report.busy : null,
         mem: hc.mem, memReserve: hc.memReserve, memOver: hc.memOver,
         memTotal: fresh ? h.report.mem?.total ?? null : null, memAvail: fresh ? h.report.mem?.available ?? null : null,
