@@ -42,6 +42,7 @@ export function place({ hosts, resources, jobs, busyFolders = [] }) {
       blocked: new Set(h.blockedSlots || []),
       argusCores: 0,
       running: 0,
+      parked: 0,      // jobs there that wait on jobs they started: each lends its slot
       jobMem: 0,      // memory the jobs there use now
       promised: 0,    // memory they may still grow into, under their caps
       keeps: [],      // ... and which job each part of it is kept for: { id, bytes }
@@ -51,15 +52,21 @@ export function place({ hosts, resources, jobs, busyFolders = [] }) {
   for (const r of resources) R.set(r.name, { quiet: [], onBusy: 'wait', capacity: 1, ...r, used: 0 });
   const folders = new Set(busyFolders);
   const live = jobs.filter(j => j.state === 'granted' || j.state === 'running');
+  // A job with jobs of its own waiting or running waits on them (a test suite that
+  // hands its tests to Argus): its slot's lock stays its own, so the host has a slot
+  // more; its processors and the room it could grow into are lent too.
+  const parents = new Set(jobs.filter(j => j.parent).map(j => j.parent));
 
   for (const j of live) {
     const h = H.get(j.host);
     if (h) {
       if (j.slot && j.slotIndex != null) h.used.add(j.slotIndex);
-      if (j.slot) h.argusCores += j.cores ?? h.cores ?? 0;
+      const parked = parents.has(j.id);
+      if (parked && j.slot) h.parked++;
+      if (j.slot && !parked) h.argusCores += j.cores ?? h.cores ?? 0;
       if (j.slot) h.running++;
       if (j.kind !== 'hold') {
-        const more = Math.max(0, grows(j.cap, j) - (j.used || 0));
+        const more = parked ? 0 : Math.max(0, grows(j.cap, j) - (j.used || 0));
         h.jobMem += j.used || 0; h.promised += more; if (more) h.keeps.push({ id: j.id, bytes: more });
       }
     }
@@ -165,8 +172,8 @@ export function place({ hosts, resources, jobs, busyFolders = [] }) {
       if (!j.slot) { grant = { id: j.id, host: h.name, slotIndex: null }; break; }
       if (reserved.has(h.name)) { why.push(`an older job is waiting for ${h.name}`); continue; }
       let k = -1;
-      for (let i = 0; i < h.slots; i++) if (!h.used.has(i) && !h.blocked.has(i)) { k = i; break; }
-      if (k < 0) { why.push(`${h.name}'s ${h.slots} slots are taken`); blockedOn.push(h.name); continue; }
+      for (let i = 0; i < h.slots + h.parked; i++) if (!h.used.has(i) && !h.blocked.has(i)) { k = i; break; }
+      if (k < 0) { why.push(`${h.name}'s ${h.slots} slots are taken${h.parked ? ` (and ${h.parked} lent)` : ''}`); blockedOn.push(h.name); continue; }
       if (!cpuOk(h, j)) {
         why.push(`${h.name} is busy (${h.busy.toFixed(1)} of ${h.cpus} processors in use)`);
         blockedOn.push(h.name);
@@ -235,7 +242,7 @@ export function memRoom(h, j) {
 // what of the job's heavy use this host is slow at (the main host never counts as slow)
 export function slowFor(h, j) {
   if (h.main) return [];
-  const mirrored = h.mirror && j.gitTop && j.folderLock;
+  const mirrored = h.mirror && j.gitTop;
   return (j.heavy || []).filter(x => (h.slow || []).includes(x) && !(x === 'network' && mirrored));
 }
 

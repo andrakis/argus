@@ -167,7 +167,7 @@ const logList = (s, n) => s.events.slice(0, n).map(e => h('div', { class: 'ln', 
 // ---- the machines view ------------------------------------------------------
 
 function slotChips(hst, run) {
-  return Array.from({ length: hst.slots }, (_, k) => {
+  return Array.from({ length: slotCount(hst, run) }, (_, k) => {
     const j = run.find(r => r.host === hst.name && r.slotIndex === k);
     if (j) return [sp(LEVEL_CLS[pace(j).level], `[${j.id}]`), ' '];
     return hst.heldOutside.includes(k) ? [h('span', { class: 'wn', title: 'held outside Argus (an older lock script)' }, '[held]'), ' '] : [sp('dim', '[free]'), ' '];
@@ -192,7 +192,7 @@ const loadText = (l, cpus) => sp(l > cpus ? 'bad' : l > cpus * .7 ? 'wn' : 't', 
 // a minimized machine: its name, its slots and what is not as usual, its load, its graph, and its free disk
 function miniHost(hst, run) {
   const x = hostInfo(hst), mine = run.filter(j => j.host === hst.name), off = x.down && !mine.length;
-  const slots = Array.from({ length: hst.slots }, (_, k) => {
+  const slots = Array.from({ length: slotCount(hst, mine) }, (_, k) => {
     const j = mine.find(r => r.slotIndex === k);
     return h('span', { style: { color: j ? LEVEL_COL[pace(j).level] : hst.heldOutside.includes(k) ? 'var(--warn)' : 'var(--faint)' } }, '▮');
   });
@@ -269,6 +269,9 @@ function memCell(j) {
     j.used != null ? g(j.used) : '?', sp('dim', `/${g(j.cap)}G`));
 }
 
+// a host's slots, and any more its jobs run in: those lent by a job that waits on jobs of its own
+const slotCount = (hst, jobs) => Math.max(hst.slots, ...jobs.filter(r => r.host === hst.name && r.slotIndex != null).map(r => r.slotIndex + 1));
+
 function runningTable(s, run) {
   if (!run.length) return h('div', { class: 'empty' }, 'nothing running');
   const mem = run.some(j => j.cap);       // a column only where jobs have caps
@@ -284,7 +287,8 @@ function runningTable(s, run) {
         h('td', {}, paceCell(j, 10)),
         mem ? memCell(j) : null,
         h('td', { title: fullCmd(j) }, j.stop ? h('span', { class: 'tag paused' }, 'stopped') : null, j.cancel ? h('span', { class: 'tag quiet' }, 'cancelling') : null,
-          j.stop || j.cancel ? ' ' : null, cmdText(j)),
+          j.stop || j.cancel ? ' ' : null, cmdText(j),
+          j.lent ? h('div', { class: 'sub why' }, `waits on ${j.lent} job${j.lent > 1 ? 's' : ''} of its own, and lends ${j.lent > 1 ? 'them' : 'it'} its slot`) : null),
         h('td', { class: 'dim', title: j.dir || '' }, dirOf(j)),
         h('td', { class: 'acts' }, h('button', { class: 'danger',
           onclick: () => confirm(`${j.kind === 'hold' ? 'Release' : 'Cancel'} ${j.id}?`) && act('POST', `/api/jobs/${j.id}/${j.kind === 'hold' ? 'release' : 'cancel'}`) },
@@ -362,7 +366,7 @@ function hostStrip(s, run) {
   return s.hosts.map(hst => {
     const x = hostInfo(hst);
     if (x.down) return h('div', { class: 'ln off' }, sp('strip-name', hst.name), h('span', { class: `tag ${x.cls}` }, x.label));
-    const slots = Array.from({ length: hst.slots }, (_, k) => {
+    const slots = Array.from({ length: slotCount(hst, run) }, (_, k) => {
       const j = run.find(r => r.host === hst.name && r.slotIndex === k);
       return h('span', { style: { color: j ? LEVEL_COL[pace(j).level] : 'var(--faint)' }, title: j ? `${j.id}: ${cmdOf(j)}` : 'free' }, '▮');
     });
@@ -388,7 +392,7 @@ function renderTimeline(s, run, wait) {
   const bar = (cls, a, b, title, text) => h('div', { class: `jb ${cls}`, style: { left: X(a), width: W(a, b) }, title }, text || '');
 
   const lanes = [];
-  for (const hst of s.hosts) for (let k = 0; k < hst.slots; k++) lanes.push({ host: hst.name, k, off: hostInfo(hst).down });
+  for (const hst of s.hosts) for (let k = 0; k < slotCount(hst, [...s.jobs, ...s.recent]); k++) lanes.push({ host: hst.name, k, off: hostInfo(hst).down });
   const bars = lane => {
     const out = [];
     for (const j of s.recent) {

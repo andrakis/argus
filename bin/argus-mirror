@@ -9,10 +9,17 @@
 #                                   copy in TOP's place, for CMD and what it starts
 #                                   only: a private mount, so every path stays as it is
 # argus-mirror give TOP             send back what the job changed
+#
+# A job that shares its folder with others (--share-folder) has a copy of its own:
+# take and give name it after TOP (OWN, the job), enter finds it in ARGUS_MIRROR_OWN.
+# It begins as a clone of TOP's usual copy (instant on btrfs), so only what differs
+# goes over; once given back it takes that copy's place, if no job is in that one.
 what=$1 top=$2
 shift 2
+case "$what" in take|give) own=${1:-}; [ $# -gt 0 ] && shift ;; *) own=${ARGUS_MIRROR_OWN:-} ;; esac
 root=${ARGUS_MIRROR_ROOT:-$HOME/argus-mirror}
-copy=$root/$(basename "$top")-$(printf %s "$top" | md5sum | cut -c1-8)
+base=$root/$(basename "$top")-$(printf %s "$top" | md5sum | cut -c1-8)
+copy=$base${own:+-$own}
 self=$(readlink -f "$0")
 # (the caller's user keeps its own name and rights in there; --keep-caps is for the mounts alone)
 private="unshare --user --map-current-user --keep-caps --mount --"
@@ -23,11 +30,24 @@ take|give)
     n=$(ls -d "$HOME"/.nvm/versions/node/v*/bin 2>/dev/null | sort -V | tail -1)
     [ -n "$n" ] && PATH="$n:$PATH"
   fi
+  if [ "$what" = take ] && [ -n "$own" ] && [ ! -d "$copy/tree" ] && [ -d "$base/tree" ]; then
+    mkdir -p "$copy" && cp -a --reflink=auto "$base/tree" "$copy/tree.new" 2>/dev/null && mv "$copy/tree.new" "$copy/tree" ||
+      rm -rf "$copy/tree.new"   # (then it is copied whole)
+  fi
   if [ "$what" = take ]; then
     mkdir -p "$copy/tree" || exit 1
     $private mount --bind "$copy/tree" "$copy/tree" 2>/dev/null || { echo '{"no":"it does not let a user make private mounts"}'; exit 0; }
   fi
-  exec flock -n -E 75 "$copy/lock" node "$(dirname "$self")/../lib/mirror.mjs" "$what" "$copy" "$top"
+  [ -z "$own" ] && exec flock -n -E 75 "$copy/lock" node "$(dirname "$self")/../lib/mirror.mjs" "$what" "$copy" "$top"
+  flock -n -E 75 "$copy/lock" node "$(dirname "$self")/../lib/mirror.mjs" "$what" "$copy" "$top"; rc=$?
+  if [ "$what" = give ] && [ $rc = 0 ]; then
+    # given back: it becomes the usual copy (the newest there is), or goes
+    mkdir -p "$base"
+    flock -n "$base/lock" sh -c 'rm -rf "$1/tree.old" "$1/base.json"; { [ ! -d "$1/tree" ] || mv "$1/tree" "$1/tree.old"; } &&
+      mv "$2/tree" "$1/tree" && printf "%s\n" "$3" > "$1/top"; rm -rf "$1/tree.old"' - "$base" "$copy" "$top"
+    rm -rf "$copy"
+  fi
+  exit $rc
   ;;
 enter)
   dir=$1; shift
@@ -36,6 +56,7 @@ enter)
   ;;
 mounted)
   copy=$1 dir=$2; shift 2
+  unset ARGUS_MIRROR_OWN
   if [ -d "$top/.git" ]; then   # the repository itself is the shared one
     mkdir -p "$copy/tree/.git" && mount --bind "$top/.git" "$copy/tree/.git" || exit 126
   fi

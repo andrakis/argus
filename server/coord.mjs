@@ -38,9 +38,10 @@ function mirrorConfig(h) {
   return { keepFree: parseSize((h.mirror === true ? {} : h.mirror).keepFree ?? '4G') };
 }
 export function mirrorOf(hc, j) {
-  if (!hc?.mirror || !j.gitTop || !j.folderLock || j.kind === 'hold') return null;
+  if (!hc?.mirror || !j.gitTop || j.kind === 'hold') return null;
   if (!(hc.shares || []).some(s => j.gitTop.startsWith(s.replace(/\/*$/, '/')))) return null;
-  return { top: j.gitTop, keepFree: hc.mirror.keepFree, cmd: hc.runner.replace(/argus-remote-run$/, 'argus-mirror') };
+  // one that shares its folder (--share-folder) runs beside others in it: a copy of its own
+  return { top: j.gitTop, own: j.folderLock ? null : j.id, keepFree: hc.mirror.keepFree, cmd: hc.runner.replace(/argus-remote-run$/, 'argus-mirror') };
 }
 
 // where a copy worker keeps a repository, and runs a job from a folder in it:
@@ -205,6 +206,8 @@ export class Coordinator {
       limit: spec.limit ?? d.limit, report: spec.report ?? d.report,
       expiresAt: kind === 'hold' ? t + 1000 * Math.min(Number(spec.seconds || 1800), 4 * 3600) : null,
       client: spec.client || {},
+      // the job that started this one, if it is still here: it waits on this one
+      parent: spec.parent && this.jobs.has(String(spec.parent)) ? String(spec.parent) : null,
       state: 'waiting', host: null, slotIndex: null, reason: null, rc: null, note: null,
       createdAt: t, grantedAt: null, startedAt: null, endedAt: null,
       cancel: false, stop: false, version: 0, polls: 0, lastSeen: t,
@@ -252,9 +255,11 @@ export class Coordinator {
       ssh: h && !h.main ? h.ssh : null, runner: h && !h.main ? h.runner : null, nice: h ? h.nice : null,
       cap: j.cap || null, swap: h ? h.swap : 0, used: j.state === 'running' ? j.used ?? null : null, peakMem: j.peakMem || null, oom: j.oom || null,
       copy: h && h.copy && j.gitTop ? copyPaths(h, j) : null, mirror: mirrorOf(h, j), gitTop: j.gitTop || null,
-      slotLock: h && j.slotIndex != null ? h.slotLocks[j.slotIndex] || null : null,
+      // (a slot lent by a job waiting on its own has no file in the list: the first one's name, .N)
+      slotLock: h && j.slotIndex != null ? h.slotLocks[j.slotIndex] || (h.slotLocks.length ? `${h.slotLocks[0]}.${j.slotIndex}` : null) : null,
       folderLockFile: j.folderLock && this.config.folderLock && j.dir ? fillPattern(this.config.folderLock, j.dir) : null,
       cancel: j.cancel, cancelledBy: j.cancelledBy || null, stop: j.stop, reason: j.reason, rc: j.rc, note: j.note,
+      parent: j.parent || null, lent: [...this.jobs.values()].filter(x => x.parent === j.id && x.state !== 'done').length,
       position: j.state === 'waiting' ? waiting.indexOf(j) + 1 : null, waitingCount: waiting.length,
       createdAt: j.createdAt, grantedAt: j.grantedAt, startedAt: j.startedAt, endedAt: j.endedAt,
       expiresAt: j.expiresAt, limit: j.limit, report: j.report, typical: j.typical || null,

@@ -252,3 +252,28 @@ test('a host with tags takes only jobs carrying one of them', () => {
   assert.deepEqual(r.grants.map(g => [g.id, g.host]), [[tagged.id, 'far']]);
   assert.match(r.reasons.get(sent.id), /far takes only jobs tagged far or ok/);
 });
+
+test('a job waiting on jobs it started lends them its slot, its processors and its room', () => {
+  const hosts = [main({ slots: 2, ...roomy({ memAvail: 5 * GB, mem: 3 * GB }) })];
+  const other = job({ state: 'running', host: 'main', slotIndex: 0, dir: '/src/o', used: 0.2 * GB, cap: 3 * GB, mem: 3 * GB });
+  const suite = job({ state: 'running', host: 'main', slotIndex: 1, dir: '/src/s', used: 0.2 * GB, cap: 3 * GB, mem: 3 * GB });
+  const t1 = job({ dir: '/src/s', folderLock: false, parent: suite.id, mem: 0.5 * GB });
+  const t2 = job({ dir: '/src/s', folderLock: false, parent: suite.id, mem: 0.5 * GB });
+  const r = place({ hosts, resources: [], jobs: [other, suite, t1, t2] });
+  // one slot more (index 2, which has no lock file of its own), and the 2.8 GB the suite could grow into is not kept for it
+  assert.deepEqual(r.grants.map(g => [g.id, g.slotIndex]), [[t1.id, 2]]);
+  assert.match(r.reasons.get(t2.id), /main's 2 slots are taken \(and 1 lent\)/);
+  // without children it holds its slot and its room as before
+  const r2 = place({ hosts, resources: [], jobs: [other, suite, job({ dir: '/src/x', mem: 0.5 * GB })] });
+  assert.equal(r2.grants.length, 0);
+});
+
+test('a mirror worker gives a job that shares its folder a copy of its own', async () => {
+  const { mirrorOf } = await import('../server/coord.mjs');
+  const hc = { mirror: { keepFree: 1 }, shares: ['/src'], runner: '/opt/argus/bin/argus-remote-run' };
+  assert.equal(mirrorOf(hc, { id: 'j7', gitTop: '/src/a', folderLock: true }).own, null);
+  assert.equal(mirrorOf(hc, { id: 'j8', gitTop: '/src/a', folderLock: false }).own, 'j8');
+  const hosts = [main({ slots: 0 }), host('laptop', { slow: ['network'], mirror: true })];
+  const a = job({ heavy: ['network'], remoteOk: true, folderLock: false, gitTop: '/src/a' });
+  assert.deepEqual(place({ hosts, resources: [], jobs: [a] }).grants.map(g => g.host), ['laptop']);
+});

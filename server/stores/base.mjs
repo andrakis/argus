@@ -67,7 +67,7 @@ export class QueuedStore {
 export function specOf(j) {
   return {
     cores: j.cores, slot: j.slot, remoteOk: j.remoteOk, onlyHost: j.onlyHost, folderLock: j.folderLock, heavy: j.heavy,
-    gitTop: j.gitTop, envPass: j.envPass, tags: j.tags,
+    gitTop: j.gitTop, envPass: j.envPass, tags: j.tags, parent: j.parent,
     limit: j.limit, report: j.report, expiresAt: j.expiresAt, pid: j.pid, sid: j.sid, pstart: j.pstart,
     pin: j.pin, cancelledBy: j.cancelledBy, typical: j.typical,
     mem: j.mem, cap: j.cap, peakMem: j.peakMem, usualMem: j.usualMem, oom: j.oom,
