@@ -6,7 +6,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { jobKey, keyOf } from '../server/jobkey.mjs';
 import { pastOf } from '../server/coord.mjs';
-import { jobStats } from '../lib/agent.mjs';
+import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { jobStats, endNotes } from '../lib/agent.mjs';
 
 test('make: -s, -j, -l, -k, -w, -O and -o leave what the job is alone; targets and variables do not', () => {
   const plain = ['make', 'test-x'];
@@ -73,4 +75,52 @@ test("the agent reads each job's scope: memory less its page cache, and its proc
     assert.deepEqual(jobStats(slice), { j7: { mem: 350000000, cpu: 2.5 }, j8: { mem: 1000, cpu: null } });
     assert.deepEqual(jobStats(path.join(slice, 'none')), {});
   } finally { fs.rmSync(slice, { recursive: true, force: true }); }
+});
+
+test('the notes scopes leave as they end are read once', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'argus-end-'));
+  try {
+    fs.writeFileSync(path.join(dir, 'argus-job-j7-12'), '52428800 1500000\n');
+    fs.writeFileSync(path.join(dir, 'argus-job-j8-3'), '1000 \n');                 // no cpu.stat there
+    fs.writeFileSync(path.join(dir, 'argus-job-j9-4.tmp'), '1 1\n');               // still being written
+    fs.writeFileSync(path.join(dir, 'stray'), 'x');
+    assert.deepEqual(endNotes(dir), { j7: { mem: 52428800, cpu: 1.5 }, j8: { mem: 1000, cpu: null } });
+    assert.deepEqual(fs.readdirSync(dir), ['argus-job-j9-4.tmp']);
+    assert.deepEqual(endNotes(dir), {});
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+// a real scope, where the user's systemd can make one with a memory cap
+const CAP = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'argus-cap');
+// (in a process group of its own, as a job is: a signal to the job's group stays there)
+let capEnd = null;
+const capRun = (unit, ...cmd) => new Promise(r => {
+  const c = spawn(CAP, [unit, String(300 << 20), '0', ...cmd], { detached: true, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, ARGUS_END_DIR: capEnd } });
+  let out = '', err = '';
+  c.stdout.on('data', d => { out += d; });
+  c.stderr.on('data', d => { err += d; });
+  const t = setTimeout(() => { try { process.kill(-c.pid, 'SIGKILL'); } catch {} }, 30000);
+  c.on('close', (code, sig) => { clearTimeout(t); r({ code: code ?? 128 + (os.constants.signals[sig] || 0), out, err }); });
+});
+
+test('a capped job leaves its note as it ends, and ends as its command did', async t => {
+  const end = capEnd = fs.mkdtempSync(path.join(os.tmpdir(), 'argus-end-'));    // a folder of its own: the real agent reads its own
+  t.after(() => fs.rmSync(end, { recursive: true, force: true }));
+  const unit = `argus-job-j${900000 + (process.pid % 99999)}-${process.pid}`;
+  const r = await capRun(unit, 'sh', '-c', 'head -c 30000000 /dev/zero | tail -c 1 >/dev/null; exit 3');
+  if (/no memory cap on this job/.test(r.err)) { t.skip('no memory cap here'); return; }
+  assert.equal(r.code, 3, r.err);
+  const note = fs.readFileSync(path.join(end, unit), 'utf8').trim().split(' ').map(Number);
+  fs.rmSync(path.join(end, unit), { force: true });
+  assert.equal(note.length, 2);
+  assert.ok(note[0] > 0 && note[0] < 300 << 20, `memory ${note[0]}`);
+  assert.ok(note[1] >= 0, `processor time ${note[1]}`);
+  // a command that a signal ends: 128 + N, as before
+  const k = await capRun(`${unit}x`, 'sh', '-c', 'kill -TERM $$');
+  fs.rmSync(path.join(end, `${unit}x`), { force: true });
+  assert.equal(k.code, 143);
+  // its own handling of a signal sent to the whole group still runs
+  const h = await capRun(`${unit}y`, 'sh', '-c', 'trap "exit 9" TERM; kill -TERM 0; sleep 1; exit 1');
+  fs.rmSync(path.join(end, `${unit}y`), { force: true });
+  assert.equal(h.code, 9);
 });

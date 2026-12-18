@@ -16,6 +16,7 @@ import { session } from '../lib/procs.mjs';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'argus-test-'));
+process.env.ARGUS_END_DIR = path.join(TMP, 'end');     // its jobs' notes: not for the real agent
 const TOKEN = 'arg_test_token';
 const PASSWORD = 'correct horse';
 let store, coord, server, url, ticker, reporter;

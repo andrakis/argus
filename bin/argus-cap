@@ -52,5 +52,22 @@ fi
 # CMD gets its environment as it was
 if [ -z "${XDG_RUNTIME_DIR+x}" ]; then set -- env -u XDG_RUNTIME_DIR "$@"; fi
 export XDG_RUNTIME_DIR="$run"
+# CMD runs under a small sh in the scope that, once CMD has ended, notes for the
+# agent the most memory the scope used (less the page cache it then holds) and its
+# processor time: systemd forgets them when the scope stops, and a job of a moment
+# ends before the agent has looked. The sh waits for CMD through signals (a trap, so
+# CMD handles them as before) and exits as CMD did (128 + N for a signal).
+end=${ARGUS_END_DIR:-$run/argus-end}      # (the tests give a folder of their own)
+mkdir -p "$end" 2>/dev/null
+# shellcheck disable=SC2016
+note='out=$1; shift
+trap : INT TERM HUP
+"$@"; rc=$?
+d=/sys/fs/cgroup$(sed -n "s/^0:://p" /proc/self/cgroup)
+p=$(cat "$d/memory.peak" 2>/dev/null || cat "$d/memory.current" 2>/dev/null)
+f=$(sed -n "s/^\(in\)\{0,1\}active_file //p" "$d/memory.stat" 2>/dev/null | { s=0; while read -r n; do s=$((s + n)); done; echo "$s"; })
+c=$(sed -n "s/^usage_usec //p" "$d/cpu.stat" 2>/dev/null)
+[ -n "$p" ] && { echo "$((p - f)) $c" > "$out.tmp" && mv "$out.tmp" "$out"; } 2>/dev/null
+exit "$rc"'
 exec systemd-run --user --scope -q $ex --slice=argus --unit="$unit" \
-  -p MemoryMax="$max" -p MemorySwapMax="$swap" -p OOMPolicy=kill -- "$@"
+  -p MemoryMax="$max" -p MemorySwapMax="$swap" -p OOMPolicy=kill -- sh -c "$note" argus-cap "$end/$unit" "$@"
