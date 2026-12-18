@@ -10,6 +10,7 @@ import { median } from './stores/base.mjs';
 const LIVE = new Set(['waiting', 'granted', 'running']);
 const FRESH_MS = 20000;
 const STARTING_MS = 30000;      // after a start, how long a host that has not reported yet takes nothing
+const AVOID_MS = 10 * 60e3;     // how long a job keeps off a host that could not take it
 const HIST = 360;               // CPU readings kept a host for the page: 30 minutes at the agent's 5 s, to fill a wide box
 export const SLOW_KINDS = ['cpu', 'network'];
 
@@ -263,7 +264,7 @@ export class Coordinator {
       project: j.project, label: j.label, dir: j.dir, argv: j.argv, needs: j.needs,
       cores: j.cores, pin: j.pin || null, slot: j.slot, remoteOk: j.remoteOk, onlyHost: j.onlyHost, movedTo: j.movedTo, heavy: j.heavy || [], tags: j.tags || [],
       host: j.host, slotIndex: j.slotIndex, main: h ? !!h.main : null,
-      ssh: h && !h.main ? h.ssh : null, runner: h && !h.main ? h.runner : null, nice: h ? h.nice : null,
+      ssh: h && !h.main ? h.ssh : null, runner: h && !h.main ? h.runner : null, nice: h ? h.nice : null, slow: h ? h.slow || [] : [],
       cap: j.cap || null, swap: h ? h.swap : 0, used: j.state === 'running' ? j.used ?? null : null, peakMem: j.peakMem || null, oom: j.oom || null,
       cpuSec: j.cpuSec ?? null, usualMem: j.usualMem ?? null, usualCores: j.usualCores ?? null,
       copy: h && h.copy && j.gitTop ? copyPaths(h, j) : null, mirror: mirrorOf(h, j), gitTop: j.gitTop || null,
@@ -316,11 +317,14 @@ export class Coordinator {
   // leave that slot alone for a while
   // (its client says so after it has reported the start, since the lock files
   // are taken by the started command: 'running' is let back too)
-  conflict(id, why) {
+  // (avoid: the host could not take it at all, a mirror worker with no copy for it, say:
+  // it goes elsewhere, or waits, for AVOID_MS)
+  conflict(id, why, avoid = false) {
     const j = this.jobs.get(id);
     if (!j || (j.state !== 'granted' && j.state !== 'running') || j.kind === 'hold') return;
     const h = this.hosts.get(j.host);
-    if (h && j.slotIndex != null) h.blocked.set(j.slotIndex, this.now() + 15000);
+    if (avoid) (j.avoid ||= {})[j.host] = this.now() + AVOID_MS;
+    else if (h && j.slotIndex != null) h.blocked.set(j.slotIndex, this.now() + 15000);
     this.event({ kind: 'conflict', jobId: id, host: j.host, text: `${id} could not take ${j.host} slot ${j.slotIndex} or its folder: ${why}` });
     Object.assign(j, { state: 'waiting', host: null, slotIndex: null, grantedAt: null, startedAt: null, pid: null, sid: null, pstart: null, stop: false, cap: null, used: null, pin: null });
     this.touch(j);

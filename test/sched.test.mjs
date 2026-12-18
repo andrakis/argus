@@ -349,3 +349,13 @@ test('a running job counts the processors it has kept busy, once it has run a mi
   assert.equal(place({ hosts, resources: [], jobs: [...run, job({ dir: '/src/b9' })], now: T }).grants.length, 1);
   assert.equal(place({ hosts, resources: [], jobs: [...run, job({ dir: '/src/b9' })] }).grants.length, 0);
 });
+
+test('a job kept off a host that could not take it goes elsewhere, for a while; sent there by name, it goes', () => {
+  const T = 1e12;
+  const j = job({ dir: '/src/av', remoteOk: true, avoid: { vm: T + 60e3 } });
+  const hosts = [main({ slots: 0 }), host('vm'), host('vm2')];
+  assert.deepEqual(place({ hosts, resources: [], jobs: [j], now: T }).grants.map(g => g.host), ['vm2']);
+  assert.match(place({ hosts: hosts.slice(0, 2), resources: [], jobs: [j], now: T }).reasons.get(j.id), /vm could not take it lately/);
+  assert.deepEqual(place({ hosts, resources: [], jobs: [j], now: T + 120e3 }).grants.map(g => g.host), ['vm']);    // after a while
+  assert.deepEqual(place({ hosts, resources: [], jobs: [{ ...j, movedTo: 'vm' }], now: T }).grants.map(g => g.host), ['vm']);
+});

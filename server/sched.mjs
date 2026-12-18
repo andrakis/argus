@@ -193,6 +193,7 @@ export function place({ hosts, resources, jobs, busyFolders = [], now = null }) 
       const h = H.get(h0.name);
       if (target && h.name !== target) continue;
       if (h.starting) { why.push(`${h.name} has not reported since Argus started`); continue; }
+      if (now != null && j.avoid?.[h.name] > now && !target) { why.push(`${h.name} could not take it lately (no copy there)`); continue; }
       if (!h.main) {
         // queued without --remote-ok: never elsewhere, not even when moved there
         if (!j.remoteOk) { if (target) why.push(`it may not leave the main host`); continue; }
