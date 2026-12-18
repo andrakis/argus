@@ -198,12 +198,13 @@ still be many times slower at a build: every file opened or made costs a round t
   not make the copy; then `argus run` says why.
 - `slow: ["network"]` then holds back only jobs that get no copy.
 
-The copies are in `~/argus-mirror` on the worker. `"mirror": { "keepFree": "8G", "maxCache": "10G" }`:
-`keepFree` (8G by default) is what they leave free on its disk, and `maxCache` (no limit by default)
+The copies are in `~/argus-mirror` on the worker. `"mirror": { "keepFree": "4G", "maxCache": "12G" }`:
+`keepFree` (4G by default) is what they leave free on its disk, and `maxCache` (no limit by default)
 the most the usual copies take in all. To keep within both, copies of folders that are gone are
 removed first, then the longest unused, but none used in the last 10 minutes or in use; when that is
-not enough, the job works on the shared folder. On a machine that is also someone's own (a laptop),
-leave a good part of the disk free: a quarter or more. The worker needs `unshare`, `flock` and `setpriv` (util-linux), GNU tar, and a kernel that
+not enough, the job goes back in line for another machine, if the worker is slow at the network
+(sent there by name, it works on the shared folder). On a machine that is also someone's own (a
+laptop), let `maxCache` hold a working tree or two, and `keepFree` what its owner needs. The worker needs `unshare`, `flock` and `setpriv` (util-linux), GNU tar, and a kernel that
 lets a user make private mounts: `unshare --user --map-current-user --keep-caps --mount true` says
 nothing when it does. Ubuntu forbids it by default; Debian does not.
 

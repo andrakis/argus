@@ -40,7 +40,7 @@ function mirrorConfig(h) {
   if (!h.mirror) return null;
   if (h.copy) throw new Error(`host ${h.name}: copy and mirror exclude each other`);
   const m = h.mirror === true ? {} : h.mirror;
-  return { keepFree: parseSize(m.keepFree ?? '8G'), maxCache: m.maxCache != null ? parseSize(m.maxCache) : null };
+  return { keepFree: parseSize(m.keepFree ?? '4G'), maxCache: m.maxCache != null ? parseSize(m.maxCache) : null };
 }
 export function mirrorOf(hc, j) {
   if (!hc?.mirror || !j.gitTop || j.kind === 'hold') return null;

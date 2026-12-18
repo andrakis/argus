@@ -282,13 +282,14 @@ function hostBox(hst, i, s, run) {
     h('div', { class: 'procs' }, tops),
   ];
   const post = state => () => act('POST', `/api/hosts/${hst.name}/state`, { state });
-  const keys = h('div', { class: 'bb' },
+  // (as a window's: its buttons at the top right, minimize last; what it is, at the foot)
+  const keys = h('div', { class: 'bk' },
     hst.state !== 'active' ? h('button', { onclick: post('active'), title: 'take jobs again' }, 'resume') : null,
     hst.state === 'active' ? h('button', { onclick: post('drain'), title: 'take no new jobs; running ones finish' }, 'drain') : null,
     hst.state !== 'pause' ? h('button', { class: 'danger', onclick: post('pause'), title: 'take no new jobs, and stop the running ones until resumed' }, 'pause') : null,
     h('button', { onclick: () => setMini(hst.name, true), title: 'make it small, at the side of this page; it takes jobs as before' }, 'minimize'));
   return h('section', { class: `box mach${x.down ? ' off' : ''}` },
-    h('div', { class: 'bt' }, hst.name), h('div', { class: 'br' }, tags), body, keys);
+    h('div', { class: 'bt' }, hst.name), keys, body, h('div', { class: 'bb tags' }, tags));
 }
 
 // fit each machine's graph to its box: the newest samples at the right

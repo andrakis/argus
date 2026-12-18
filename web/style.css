@@ -92,6 +92,16 @@ button.danger:hover { border-color: var(--g2); color: var(--g2); }
 .bb button.danger:hover { color: var(--g2); }
 .bb button::before { content: '┤'; color: var(--bc); }
 .bb button::after { content: '├'; color: var(--bc); }
+/* a machine box: its buttons at the top right, as a window's; what it is, at its foot */
+.bk { position: absolute; top: -.8em; right: 1.2ch; white-space: nowrap; }
+.bk button { border: 0; padding: 0 .4ch; color: var(--dim); background: var(--bg); }
+.bk button:hover { color: var(--title); }
+.bk button.danger:hover { color: var(--g2); }
+.bk button::before { content: '┤'; color: var(--bc); }
+.bk button::after { content: '├'; color: var(--bc); }
+.bb.tags { color: var(--dim); max-width: 70%; overflow: hidden; text-overflow: ellipsis; }
+.bb.tags::before { content: '┤'; color: var(--bc, var(--faint)); }
+.bb.tags::after { content: '├'; color: var(--bc, var(--faint)); }
 select { max-width: 13ch; }
 
 .res-list { display: flex; flex-wrap: wrap; column-gap: 3ch; }
