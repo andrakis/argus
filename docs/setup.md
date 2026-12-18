@@ -55,9 +55,11 @@ not change what runs.
    - `listen`: where `argusd` listens. The agents on other machines must reach it, so not only
      `127.0.0.1`; keep the port off the internet (the page goes through the reverse proxy).
    - `publicUrl`: the page's address, used in login links.
-   - `hosts`, in order of preference (the main host first): `name`, `slots` (jobs at once),
-     `cores` (processors per slot; slot *k* is pinned to the *k*-th group counted down from the
-     top), `nice`, `overcommit` (processors a host may be over by, default 1), and for workers
+   - `hosts`, in order of preference (the main host first): `name`, `slots` (the most jobs it
+     runs at once: a host takes jobs while its processors and memory have room for them),
+     `cores` (the processors a job counts for when it asks for none and has no past runs to go
+     by; each job is pinned to that many of the host's least used processors), `nice`,
+     `overcommit` (processors a host may be over by, default 1), and for workers
      `ssh` (the target for `ssh`) and `shares` (the folders it mounts; a job may go there only from
      under one of them), and `slow`: what a worker is slow at, `["network"]` (on Wi-Fi, say, or
      mounting the folders over a slow link) and/or `["cpu"]`. A job marked `argus run --heavy
@@ -153,9 +155,13 @@ too, and nothing else. The job's output, `argus recent` and the page say so, and
 - Linux with cgroup v2 and systemd running for the user is needed (a container has it if it has
   its own systemd). Elsewhere a job runs without a cap, and says so when it starts.
 - A job starts only on a host with the memory to spare: a quarter more than the last good runs of
-  the same command used, or its whole cap when there are none, beside what running jobs may still
+  the same job used (the same command, less what only says how it runs: make's `-s`, `-j` and
+  `-o FILE`, a `sh -c` that only loads nvm first), or its whole cap when there are none, beside what running jobs may still
   grow into (half the cap, for one with no such runs). Give a small worker a smaller `mem`: a job that has used more than that (or was
   stopped at it) goes elsewhere the next time, unless sent there by name. To choose `mem`, look at the peaks in `argus recent`.
+- The agent reads each job's scope every half second (its memory, less the page cache, and its
+  processor time), and the scope leaves a note as it ends (in `$XDG_RUNTIME_DIR/argus-end`) for a
+  job too short to be read: every job's peak and processor time are kept, for its next runs.
 - Jobs are also first in line when a whole machine runs out: they have an `oom_score_adj` of 900, the
   agent and `argusd` 100.
 - A worker needs this version's `argus-remote-run` (`sh deploy/push-worker.sh`); an older one

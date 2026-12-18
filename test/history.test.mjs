@@ -124,3 +124,25 @@ test('a capped job leaves its note as it ends, and ends as its command did', asy
   fs.rmSync(path.join(end, `${unit}y`), { force: true });
   assert.equal(h.code, 9);
 });
+
+// the remote runner: the coordinator's processors, from the job's environment block
+const RUNNER = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'argus-remote-run');
+const runner = (cores, env) => new Promise(r => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'argus-pin-'));
+  const c = spawn(RUNNER, [`jpin${process.pid}${cores}`, String(cores), '0', dir, '0', 'sh', '-c', 'grep Cpus_allowed_list /proc/self/status'],
+    { stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, ARGUS_MOUNT_HOOK: '/nonexistent', ARGUS_RUN_DIR: dir } });
+  let out = '';
+  c.stdout.on('data', d => { out += d; });
+  c.stdin.write(env + '#argus-env-end\n');          // held open: closing it would stop the job
+  c.on('close', code => { c.stdin.destroy(); fs.rmSync(dir, { recursive: true, force: true }); r({ code, out: out.trim() }); });
+});
+
+test('a remote job runs on the processors its environment block names (ARGUS_PIN), and only a slot job', async t => {
+  if (os.cpus().length < 2 || !fs.existsSync('/usr/bin/taskset')) { t.skip('needs two processors and taskset'); return; }
+  const last = os.cpus().length - 1;
+  assert.deepEqual(await runner(1, `export ARGUS_PIN=${last}\n`), { code: 0, out: `Cpus_allowed_list:\t${last}` });
+  assert.deepEqual(await runner(1, 'export ARGUS_PIN=0\n'), { code: 0, out: 'Cpus_allowed_list:\t0' });
+  const all = (await runner(0, 'export ARGUS_PIN=0\n')).out;                      // no slot: not pinned
+  assert.notEqual(all, 'Cpus_allowed_list:\t0');
+  assert.equal((await runner(1, 'export ARGUS_PIN="0;true"\n')).out, `Cpus_allowed_list:\t${last}`);   // nonsense: its slot's, as before
+});

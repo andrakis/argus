@@ -258,7 +258,7 @@ export class Coordinator {
     return {
       id: j.id, kind: j.kind, state: j.state, version: j.version,
       project: j.project, label: j.label, dir: j.dir, argv: j.argv, needs: j.needs,
-      cores: j.cores, slot: j.slot, remoteOk: j.remoteOk, onlyHost: j.onlyHost, movedTo: j.movedTo, heavy: j.heavy || [], tags: j.tags || [],
+      cores: j.cores, pin: j.pin || null, slot: j.slot, remoteOk: j.remoteOk, onlyHost: j.onlyHost, movedTo: j.movedTo, heavy: j.heavy || [], tags: j.tags || [],
       host: j.host, slotIndex: j.slotIndex, main: h ? !!h.main : null,
       ssh: h && !h.main ? h.ssh : null, runner: h && !h.main ? h.runner : null, nice: h ? h.nice : null,
       cap: j.cap || null, swap: h ? h.swap : 0, used: j.state === 'running' ? j.used ?? null : null, peakMem: j.peakMem || null, oom: j.oom || null,
@@ -319,7 +319,7 @@ export class Coordinator {
     const h = this.hosts.get(j.host);
     if (h && j.slotIndex != null) h.blocked.set(j.slotIndex, this.now() + 15000);
     this.event({ kind: 'conflict', jobId: id, host: j.host, text: `${id} could not take ${j.host} slot ${j.slotIndex} or its folder: ${why}` });
-    Object.assign(j, { state: 'waiting', host: null, slotIndex: null, grantedAt: null, startedAt: null, pid: null, sid: null, pstart: null, stop: false, cap: null, used: null });
+    Object.assign(j, { state: 'waiting', host: null, slotIndex: null, grantedAt: null, startedAt: null, pid: null, sid: null, pstart: null, stop: false, cap: null, used: null, pin: null });
     this.touch(j);
     this.schedule();
   }
@@ -551,7 +551,9 @@ export class Coordinator {
           const t = this.now();
           Object.assign(j, { host: g.host, slotIndex: g.slotIndex, grantedAt: t, reason: null });
           j.cap = j.kind === 'hold' ? null : j.mem ?? this.hostConfig(g.host).mem;
-          if (j.cores == null) j.cores = j.slot ? this.hostConfig(g.host).cores : 0;
+          // the processors it counts for there (asked, or as many as its last runs kept busy), and which
+          j.cores = j.slot ? g.cores ?? j.cores ?? this.hostConfig(g.host).cores : 0;
+          j.pin = j.slot ? g.pin ?? null : null;
           if (j.kind === 'hold') { j.state = 'running'; j.startedAt = t; } else j.state = 'granted';
           this.event({ kind: 'granted', jobId: j.id, host: g.host,
             text: `${j.id} ${j.kind === 'hold' ? `holds ${j.needs.join(', ')}` : `goes to ${g.host}${g.slotIndex != null ? ` slot ${g.slotIndex}` : ''}`} after ${age((t - j.createdAt) / 1000)}` });

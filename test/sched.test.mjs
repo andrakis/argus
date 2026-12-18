@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { place, expects, grows } from '../server/sched.mjs';
+import { place, expects, grows, coresOf, cpuList } from '../server/sched.mjs';
 
 const host = (name, o = {}) => ({ name, main: false, slots: 2, cores: 3, cpus: 10, busy: 0, shares: ['/src'], state: 'active', fresh: true, mountsOk: true, ...o });
 const main = (o = {}) => host('main', { main: true, slots: 3, shares: [], ...o });
@@ -11,7 +11,7 @@ test('fills the main host first, then a host that shares the folder', () => {
   const jobs = [job({ dir: '/src/1' }), job({ dir: '/src/2' }), job({ dir: '/src/3' }), job({ dir: '/src/4', remoteOk: true }), job({ dir: '/src/5' })];
   const r = place({ hosts: [main(), host('vm')], resources: [], jobs });
   assert.deepEqual(r.grants.map(g => [g.host, g.slotIndex]), [['main', 0], ['main', 1], ['main', 2], ['vm', 0]]);
-  assert.match(r.reasons.get(jobs[4].id), /main's 3 slots are taken/);
+  assert.match(r.reasons.get(jobs[4].id), /main runs 3 jobs at most, and has them/);
 });
 
 test('a job that may not leave waits; a younger one that may goes elsewhere', () => {
@@ -104,7 +104,7 @@ test('a host busy outside Argus takes fewer jobs, but always one', () => {
   assert.equal(r.grants.length, 1, 'the first goes (nothing of ours runs there)');
   const r2 = place({ hosts, resources: [], jobs: [job({ state: 'running', host: 'main', slotIndex: 0, dir: '/src/r' }), job({ dir: '/src/c' })] });
   assert.equal(r2.grants.length, 0);
-  assert.match([...r2.reasons.values()][0], /busy/);
+  assert.match([...r2.reasons.values()][0], /main has no 3 processors to spare \(9\.0 of 10 in use; 3 for its Argus jobs\)/);
 });
 
 const GB = 2 ** 30;
@@ -262,7 +262,7 @@ test('a job waiting on jobs it started lends them its slot, its processors and i
   const r = place({ hosts, resources: [], jobs: [other, suite, t1, t2] });
   // one slot more (index 2, which has no lock file of its own), and the 2.8 GB the suite could grow into is not kept for it
   assert.deepEqual(r.grants.map(g => [g.id, g.slotIndex]), [[t1.id, 2]]);
-  assert.match(r.reasons.get(t2.id), /main's 2 slots are taken \(and 1 lent\)/);
+  assert.match(r.reasons.get(t2.id), /main runs 2 jobs at most, and has them \(and 1 lent\)/);
   // without children it holds its slot and its room as before
   const r2 = place({ hosts, resources: [], jobs: [other, suite, job({ dir: '/src/x', mem: 0.5 * GB })] });
   assert.equal(r2.grants.length, 0);
@@ -276,4 +276,35 @@ test('a mirror worker gives a job that shares its folder a copy of its own', asy
   const hosts = [main({ slots: 0 }), host('laptop', { slow: ['network'], mirror: true })];
   const a = job({ heavy: ['network'], remoteOk: true, folderLock: false, gitTop: '/src/a' });
   assert.deepEqual(place({ hosts, resources: [], jobs: [a] }).grants.map(g => g.host), ['laptop']);
+});
+
+test('a job counts the processors it asked for, else what its last runs kept busy, else the host\'s', () => {
+  const h = { cores: 3, cpus: 8 };
+  assert.equal(coresOf({ slot: true, cores: 2, usualCores: 0.4 }, h), 2);
+  assert.equal(coresOf({ slot: true, cores: null, usualCores: 0.4 }, h), 1);
+  assert.equal(coresOf({ slot: true, cores: null, usualCores: 2.1 }, h), 3);
+  assert.equal(coresOf({ slot: true, cores: null, usualCores: 30 }, h), 8);      // never more than the host has
+  assert.equal(coresOf({ slot: true, cores: null, usualCores: null }, h), 3);
+  assert.equal(coresOf({ slot: false, cores: null, usualCores: 2 }, h), 0);
+  assert.deepEqual([cpuList([7, 6, 5, 2, 0]), cpuList([3]), cpuList([])], ['0,2,5-7', '3', '']);
+});
+
+test('a host fills by its processors: small jobs many, big ones few, each on processors of its own', () => {
+  const small = Array.from({ length: 10 }, (_, i) => job({ dir: `/src/s${i}`, cores: null, usualCores: 0.7 }));
+  const r = place({ hosts: [main({ slots: 8, cpus: 8 })], resources: [], jobs: small });
+  assert.equal(r.grants.length, 8);                                          // the most it runs at once
+  assert.deepEqual(r.grants.map(g => g.pin), ['7', '6', '5', '4', '3', '2', '1', '0']);
+  assert.ok(r.grants.every(g => g.cores === 1));
+  const big = Array.from({ length: 4 }, (_, i) => job({ dir: `/src/b${i}`, cores: null }));    // no history: the host's 3
+  const r2 = place({ hosts: [main({ slots: 8, cpus: 8 })], resources: [], jobs: big });
+  assert.deepEqual(r2.grants.map(g => g.pin), ['5-7', '2-4', '0-1,7']);       // 3 + 3 + 3 = 9 <= 8 + 1 to spare
+  assert.match(r2.reasons.get(big[3].id), /main has no 3 processors to spare \(0\.0 of 8 in use; 9 for its Argus jobs\)/);
+});
+
+test('a new job gets the processors the running ones use least; a parked one\'s are free', () => {
+  const run = job({ state: 'running', host: 'main', slotIndex: 0, cores: 2, pin: '6-7', dir: '/src/r' });
+  const parent = job({ state: 'running', host: 'main', slotIndex: 1, cores: 3, pin: '3-5', dir: '/src/p' });
+  const child = job({ dir: '/src/c', cores: null, usualCores: 2.5, parent: parent.id });
+  const r = place({ hosts: [main({ slots: 8, cpus: 8 })], resources: [], jobs: [run, parent, child] });
+  assert.deepEqual(r.grants.map(g => [g.id, g.cores, g.pin]), [[child.id, 3, '3-5']]);
 });

@@ -19,11 +19,16 @@
 //            'waiting'|'granted'|'running', host, slotIndex, needs[], cores,
 //            slot (takes a slot), remoteOk, onlyHost, movedTo, dir, folderLock,
 //            mem (the cap it asks for), cap (the one it runs under), used (bytes now),
-//            usualMem (the most its last good runs used, or null),
+//            usualMem (the most its last good runs used, or null), usualCores (the
+//            most processors they kept busy, or null), pin (the processors it runs on),
 //            heavy[] ('cpu', 'network': what it leans on), gitTop (its repository), tags[] }
 // busyFolders: folders whose lock is held outside Argus
 //
-// Returns { grants: [{ id, host, slotIndex }], reasons: Map id -> why it waits,
+// A host takes jobs while its processors and its memory have room for them: a
+// job counts the processors it asked for, else as many as its last runs kept
+// busy, else the host's `cores`; `slots` is only the most it runs at once.
+//
+// Returns { grants: [{ id, host, slotIndex, cores, pin }], reasons: Map id -> why it waits,
 //           stop: Set of running job ids that should be stopped (SIGSTOP),
 //           quiet: Set of host names kept quiet }
 
@@ -31,6 +36,39 @@ import { sizeText } from '../lib/util.mjs';
 
 export function under(dir, shares) {
   return (shares || []).some(s => dir === s || dir.startsWith(s.endsWith('/') ? s : s + '/'));
+}
+
+// the processors a job counts for on host h
+export function coresOf(j, h) {
+  if (j.slot === false || j.kind === 'hold') return 0;
+  if (j.cores != null) return j.cores;
+  if (j.usualCores > 0) return Math.min(Math.max(1, Math.ceil(j.usualCores)), h?.cpus || Infinity);
+  return h?.cores ?? 0;
+}
+
+// processors as taskset writes them: [0,1,2,5] -> "0-2,5"
+export function cpuList(cpus) {
+  const v = [...cpus].sort((a, b) => a - b), out = [];
+  for (let i = 0; i < v.length; i++) {
+    let k = i;
+    while (k + 1 < v.length && v[k + 1] === v[k] + 1) k++;
+    out.push(k > i ? `${v[i]}-${v[k]}` : `${v[i]}`);
+    i = k;
+  }
+  return out.join(',');
+}
+const listCpus = text => String(text || '').split(',').filter(Boolean).flatMap(r => {
+  const [a, b] = r.split('-').map(Number);
+  return Number.isInteger(a) ? Array.from({ length: (Number.isInteger(b) ? b : a) - a + 1 }, (_, i) => a + i) : [];
+});
+
+// n processors for a new job on h: the least used, from the top down (the
+// bottom ones are where the rest of the machine tends to run); null for all of them
+function pickCpus(h, n) {
+  if (!h.cpus || !(n > 0) || n >= h.cpus) return null;
+  const order = Array.from({ length: h.cpus }, (_, i) => h.cpus - 1 - i)
+    .sort((a, b) => (h.pinned[a] || 0) - (h.pinned[b] || 0));
+  return order.slice(0, n);
 }
 
 export function place({ hosts, resources, jobs, busyFolders = [] }) {
@@ -46,6 +84,7 @@ export function place({ hosts, resources, jobs, busyFolders = [] }) {
       jobMem: 0,      // memory the jobs there use now
       promised: 0,    // memory they may still grow into, under their caps
       keeps: [],      // ... and which job each part of it is kept for: { id, bytes }
+      pinned: {},     // processor -> how many jobs there are pinned to it
     });
   }
   const R = new Map();
@@ -63,7 +102,10 @@ export function place({ hosts, resources, jobs, busyFolders = [] }) {
       if (j.slot && j.slotIndex != null) h.used.add(j.slotIndex);
       const parked = parents.has(j.id);
       if (parked && j.slot) h.parked++;
-      if (j.slot && !parked) h.argusCores += j.cores ?? h.cores ?? 0;
+      if (j.slot && !parked) {
+        h.argusCores += coresOf(j, h);
+        for (const c of listCpus(j.pin)) h.pinned[c] = (h.pinned[c] || 0) + 1;
+      }
       if (j.slot) h.running++;
       if (j.kind !== 'hold') {
         const more = parked ? 0 : Math.max(0, grows(j.cap, j) - (j.used || 0));
@@ -173,13 +215,16 @@ export function place({ hosts, resources, jobs, busyFolders = [] }) {
       if (reserved.has(h.name)) { why.push(`an older job is waiting for ${h.name}`); continue; }
       let k = -1;
       for (let i = 0; i < h.slots + h.parked; i++) if (!h.used.has(i) && !h.blocked.has(i)) { k = i; break; }
-      if (k < 0) { why.push(`${h.name}'s ${h.slots} slots are taken${h.parked ? ` (and ${h.parked} lent)` : ''}`); blockedOn.push(h.name); continue; }
+      if (k < 0) { why.push(`${h.name} runs ${h.slots} jobs at most, and has them${h.parked ? ` (and ${h.parked} lent)` : ''}`); blockedOn.push(h.name); continue; }
       if (!cpuOk(h, j)) {
-        why.push(`${h.name} is busy (${h.busy.toFixed(1)} of ${h.cpus} processors in use)`);
+        const n = coresOf(j, h);
+        why.push(`${h.name} has no ${n} processor${n === 1 ? '' : 's'} to spare (${h.busy.toFixed(1)} of ${h.cpus} in use; ${h.argusCores} for its Argus jobs)`);
         blockedOn.push(h.name);
         continue;
       }
-      grant = { id: j.id, host: h.name, slotIndex: k };
+      const cores = coresOf(j, h);
+      const cpus = pickCpus(h, cores);
+      grant = { id: j.id, host: h.name, slotIndex: k, cores, pin: cpus ? cpuList(cpus) : null };
       break;
     }
     if (!grant) {
@@ -190,7 +235,10 @@ export function place({ hosts, resources, jobs, busyFolders = [] }) {
     grants.push(grant);
     const h = H.get(grant.host);
     if (j.kind !== 'hold') { const g = grows(j.mem ?? h.mem, j); h.promised += g; if (g) h.keeps.push({ id: j.id, bytes: g }); }
-    if (grant.slotIndex != null) { h.used.add(grant.slotIndex); h.argusCores += j.cores ?? h.cores ?? 0; h.running++; }
+    if (grant.slotIndex != null) {
+      h.used.add(grant.slotIndex); h.argusCores += grant.cores; h.running++;
+      for (const c of listCpus(grant.pin)) h.pinned[c] = (h.pinned[c] || 0) + 1;
+    }
     for (const n of needs) {
       const r = R.get(n);
       r.used++;
@@ -253,5 +301,5 @@ export function cpuOk(h, j) {
   if (h.busy == null || !h.cpus) return true;
   if (h.running === 0) return true;
   const outside = Math.max(0, h.busy - h.argusCores);
-  return outside + h.argusCores + (j.cores ?? h.cores ?? 0) <= h.cpus + (h.overcommit ?? 1);
+  return outside + h.argusCores + coresOf(j, h) <= h.cpus + (h.overcommit ?? 1);
 }

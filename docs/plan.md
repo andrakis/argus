@@ -20,7 +20,7 @@ ssh). Argus makes that general, central and visible, and `c4-lock` becomes a thi
 
 | Word | Meaning |
 |------|---------|
-| **host** | a machine that runs jobs. It has **slots** (jobs at once), and **cores** per slot (processors a job is pinned to). |
+| **host** | a machine that runs jobs. It takes jobs while its processors and memory have room; **slots** is the most it runs at once, and **cores** what a job counts for when nothing better is known. |
 | **main host** | where the coordinator runs and most sessions start jobs. Other hosts mount its project folders (NFS or sshfs) at the same paths. |
 | **job** | one command line, run in one folder, for one project. It waits, runs, ends. |
 | **resource** | anything else a job needs that only N jobs may use at once, e.g. `chrome-9222` (capacity 1). |
@@ -76,9 +76,12 @@ when all of these hold:
 - the job may run there: it is the main host, or the job is `--remote-ok` and its folder is under a
   path the host shares; a resource bound to a host (the CDP ports are on the main host) keeps the
   job there;
-- the host has a **free slot**, and its processors are not already busy with work outside Argus
-  (busy processors not accounted for by Argus jobs, plus this job's cores, must fit in the host's
-  processors);
+- the host runs fewer than its **slots** jobs, and its processors have room for this one: busy
+  processors not accounted for by Argus jobs, plus its Argus jobs' cores, plus this job's, must fit
+  in the host's processors (with `overcommit` to spare). A job counts the cores it asked for
+  (`--cores`), else as many as its last good runs kept busy on average (their processor time over
+  their time), else the host's `cores`; it is pinned to that many of the host's least used
+  processors;
 - every resource the job needs has room;
 - the host is not **kept quiet** by a resource that is held (see below);
 - no older waiting job is waiting for a slot on this host (no overtaking on the same host; a
@@ -178,8 +181,10 @@ running jobs from it. Tables (SQL stores; the JSON file keeps the same records a
 | `tokens` | API tokens, hashed; login links and sessions |
 | `migrations` | which schema files have run (plain numbered `.sql` files, run in order at start) |
 
-The history is what makes a database worth it: how long a project's `make test-x` usually takes
-and where, so a later version can place the long jobs first and say "about 20 min" in `argus
+The history is what makes a database worth it: how long a project's `make test-x` usually takes,
+the most memory and processors it used, and where. A job's past runs are found by what it is (its
+command less what only says how it runs, `server/jobkey.mjs`), so `make -s -j4 test-x` from a script
+and `make test-x` by hand share theirs, so a later version can place the long jobs first and say "about 20 min" in `argus
 status`. If the database stops answering, `argusd` keeps placing jobs from memory, retries the
 writes, and the page says so. The tests run against PGlite (Postgres in-process), SQLite and a
 JSON file, so they need no database server.

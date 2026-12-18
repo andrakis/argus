@@ -13,6 +13,8 @@
 # done, so the slot is not given out meanwhile. What the job leaves running
 # when it ends by itself is stopped the same way, 2 s after (ARGUS_TIDY), unless
 # the sender asked to keep it (ARGUS_LEAVE_RUNNING=1 in its environment block).
+# With ARGUS_PIN (processors as taskset takes them, "2-3,6") in its environment
+# block the job runs on those instead (the coordinator chose them).
 # With ARGUS_MEM (bytes; and ARGUS_SWAP) in its environment block the job runs
 # under that memory cap (argus-cap); killed at it, this exits with 212, and with
 # 213 when the host ran out of memory instead.
@@ -60,10 +62,11 @@ if ! command -v node >/dev/null 2>&1; then
 fi
 cd "$ar_dir" || { echo "argus-remote-run: no $ar_dir on $(hostname)" >&2; exit 127; }
 if [ -n "${ARGUS_MIRROR:-}" ]; then set -- env "ARGUS_MIRROR_OWN=${ARGUS_MIRROR_OWN:-}" "$(dirname "$(readlink -f "$0")")/argus-mirror" enter "$ARGUS_MIRROR" "$ar_dir" "$@"; fi
+case ${ARGUS_PIN:-} in '') ;; *[!0-9,-]*) ;; *) [ "$ar_cores" -gt 0 ] 2>/dev/null && ar_pin="taskset -c $ARGUS_PIN" ;; esac
 ar_mem=${ARGUS_MEM:-} ar_unit=argus-job-$ar_id-$$
 ar_cap=$(dirname "$(readlink -f "$0")")/argus-cap
 if [ -n "$ar_mem" ] && [ -x "$ar_cap" ]; then set -- "$ar_cap" "$ar_unit" "$ar_mem" "${ARGUS_SWAP:-0}" "$@"; else ar_mem=; fi
-unset ARGUS_MEM ARGUS_SWAP ARGUS_MIRROR ARGUS_MIRROR_OWN
+unset ARGUS_MEM ARGUS_SWAP ARGUS_MIRROR ARGUS_MIRROR_OWN ARGUS_PIN
 exec 3<&0
 rm -f "$ar_r/$ar_id.pgid"
 # setsid may fork (when this is a group leader): the job's session is the one

@@ -15,7 +15,7 @@ project, started by people or by AI coding sessions) **where and when there is r
 
 ```
 $ argus run -- make test
-argus: j412 waiting: builder's 3 slots are taken (2 of 2 waiting)
+argus: j412 waiting: builder has no 3 processors to spare (7.6 of 8 in use; 6 for its Argus jobs) (2 of 2 waiting)
 argus: j412 slot 1 on builder, /home/me/src/game, 03:12:09 UTC, processors 4-6, usually 0h07m
 ...the job's own output...
 $ echo $?            # the job's exit status
