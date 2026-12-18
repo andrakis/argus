@@ -44,6 +44,7 @@ export function place({ hosts, resources, jobs, busyFolders = [] }) {
       running: 0,
       jobMem: 0,      // memory the jobs there use now
       promised: 0,    // memory they may still grow into, under their caps
+      keeps: [],      // ... and which job each part of it is kept for: { id, bytes }
     });
   }
   const R = new Map();
@@ -57,7 +58,10 @@ export function place({ hosts, resources, jobs, busyFolders = [] }) {
       if (j.slot && j.slotIndex != null) h.used.add(j.slotIndex);
       if (j.slot) h.argusCores += j.cores ?? h.cores ?? 0;
       if (j.slot) h.running++;
-      if (j.kind !== 'hold') { h.jobMem += j.used || 0; h.promised += Math.max(0, grows(j.cap, j) - (j.used || 0)); }
+      if (j.kind !== 'hold') {
+        const more = Math.max(0, grows(j.cap, j) - (j.used || 0));
+        h.jobMem += j.used || 0; h.promised += more; if (more) h.keeps.push({ id: j.id, bytes: more });
+      }
     }
     for (const n of j.needs || []) { const r = R.get(n); if (r) r.used++; }
     if (j.folderLock) folders.add(j.dir);
@@ -178,7 +182,7 @@ export function place({ hosts, resources, jobs, busyFolders = [] }) {
     }
     grants.push(grant);
     const h = H.get(grant.host);
-    if (j.kind !== 'hold') { h.promised += grows(j.mem ?? h.mem, j); }
+    if (j.kind !== 'hold') { const g = grows(j.mem ?? h.mem, j); h.promised += g; if (g) h.keeps.push({ id: j.id, bytes: g }); }
     if (grant.slotIndex != null) { h.used.add(grant.slotIndex); h.argusCores += j.cores ?? h.cores ?? 0; h.running++; }
     for (const n of needs) {
       const r = R.get(n);
@@ -213,7 +217,19 @@ export function memRoom(h, j) {
   if (h.memTotal != null && cap > h.memTotal - reserve) return `${h.name} is too small for its ${sizeText(cap)} of memory`;
   const need = expects(cap, j.usualMem);
   const free = h.memAvail + (h.memOver || 0) - reserve - (h.promised || 0);
-  return need <= free ? null : `${h.name} has ${sizeText(Math.max(0, free))} of memory to give, and it needs ${sizeText(need)}`;
+  if (need <= free) return null;
+  // how that comes about: what is free, and what running jobs may still grow into
+  const keeps = [...(h.keeps || [])].sort((a, b) => b.bytes - a.bytes);
+  const who = keeps.slice(0, 3).map(k => `${k.id} (${sizeText(k.bytes)})`).join(', ') + (keeps.length > 3 ? ` and ${keeps.length - 3} more` : '');
+  const parts = [`${sizeText(h.memAvail)} free`];
+  if (h.memOver) parts.push(`${sizeText(h.memOver)} its swap may carry`);
+  let how = parts.join(' and ');
+  const less = [];
+  if (h.promised) less.push(`${sizeText(h.promised)} kept for ${who} to grow into`);
+  if (reserve) less.push(`${sizeText(reserve)} held back`);
+  if (less.length) how += `, less ${less.join(' and ')}`;
+  const whole = j.usualMem ? `: its last good runs used up to ${sizeText(j.usualMem)}` : need >= cap ? ' (its whole cap: no good run of it yet)' : '';
+  return `${h.name} has ${sizeText(Math.max(0, free))} of memory to give, and it needs ${sizeText(need)}${whole}. Of ${how}`;
 }
 
 // what of the job's heavy use this host is slow at (the main host never counts as slow)

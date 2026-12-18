@@ -53,6 +53,7 @@ button.mini:hover .plus { color: var(--title); }
 }
 
 .ln { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+td .why { white-space: normal; }   /* why a job waits: all of it, over lines as needed */
 .slotset { display: inline-block; vertical-align: top; max-width: calc(100% - 6ch); }   /* many slots wrap under each other */
 .lbl { color: var(--dim); display: inline-block; width: 6ch; }
 .dim { color: var(--dim); } .t { color: var(--title); } .hi { color: var(--hi); } .ok { color: var(--g0); }

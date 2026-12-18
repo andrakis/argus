@@ -312,7 +312,7 @@ function waitingTable(s, wait) {
         h('td', { class: 'hi' }, j.position ?? ''), h('td', { class: 't' }, j.id),
         h('td', { class: waited > LONG ? 'wn' : '' }, age(waited)),
         h('td', { title: `${fullCmd(j)}\n${j.reason || ''}` }, cmdText(j),
-          h('div', { class: 'sub ln' }, j.reason || '', j.typical ? ` · usually ${age(j.typical)}` : '')),
+          h('div', { class: 'sub why' }, j.reason || '', j.typical ? ` · usually ${age(j.typical)}` : '')),
         h('td', { class: 'acts' }, sel, ' ', h('button', { class: 'danger', title: 'cancel', onclick: () => act('POST', `/api/jobs/${j.id}/cancel`) }, '✕')));
     }));
 }

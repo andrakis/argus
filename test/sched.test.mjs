@@ -115,6 +115,7 @@ test('a job starts only where there is memory for its cap, counting what the job
   const r = place({ hosts: [main(roomy({ memAvail: 4 * GB }))], resources: [], jobs: [a, b, c] });
   assert.deepEqual(r.grants.map(g => g.id), [a.id, b.id]);
   assert.match(r.reasons.get(c.id), /main has 1.8 GB of memory to give, and it needs 2 GB/);
+  assert.match(r.reasons.get(c.id), /kept for [a-z0-9]+ \([0-9.]+ [MG]B\)[^.]* to grow into/);
   // (an unknown one counts for half its cap once it runs; one that asked for its cap, for all of it)
   assert.equal(grows(2 * GB, {}), GB);
   assert.equal(grows(2 * GB, { mem: 2 * GB }), 2 * GB);
