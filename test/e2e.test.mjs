@@ -591,6 +591,29 @@ test('a mirror worker runs a job on its own copy, at the same path, and what it 
   assert.equal(fs.readFileSync(path.join(repo, 'part'), 'utf8'), 'half\n', c.err);
 });
 
+test('jobs sharing a folder get clones of the usual copy, removed once their changes are back', { skip: !MOUNTS && 'no private mounts for a user here' }, async () => {
+  const repo = mirrorRepo('mrepo3'), roots = path.join(TMP, 'mirrors');
+  const probe = path.join(roots, '.reflink');
+  fs.mkdirSync(roots, { recursive: true }); fs.writeFileSync(probe, 'x');
+  const reflinks = spawnSync('cp', ['--reflink=always', probe, probe + '2']).status === 0;
+  fs.rmSync(probe, { force: true }); fs.rmSync(probe + '2', { force: true });
+  for (const name of ['a', 'b']) {
+    const r = await cli(['run', '--host', 'mirror', '--remote-ok', '--share-folder', '--dir', repo, '--', 'sh', '-c', `echo ${name} > ${name}.out; ls -A`]);
+    assert.equal(r.code, 0, r.err);
+    assert.equal(fs.readFileSync(path.join(repo, `${name}.out`), 'utf8'), `${name}\n`);
+    if (!reflinks) { assert.match(r.err, /works on the shared folder itself, not a copy: its disk can not clone a copy/); continue; }
+    assert.match(r.err, /of \d+ files differed on mirror/);
+    assert.match(r.err, /brought back 1 changed files/);
+  }
+  if (!reflinks) return;
+  // each job's clone goes once its changes are back; the usual copy stays, like the folder when last taken
+  const own = () => fs.readdirSync(roots).filter(n => /^mrepo3-[0-9a-f]{8}-j\d+$/.test(n));
+  await until(() => own().length === 0, 8000, 'the clones to go');
+  const usual = fs.readdirSync(roots).filter(n => /^mrepo3-[0-9a-f]{8}$/.test(n));
+  assert.equal(usual.length, 1);
+  assert.ok(fs.existsSync(path.join(roots, usual[0], 'tree', 'a.out')), 'the second take brought the first job\'s output over');
+});
+
 test('a mirror worker that can not make private mounts works on the shared folder, and says so', { skip: MOUNTS && 'it can, here' }, async () => {
   const repo = mirrorRepo('mrepo2');
   const r = await cli(['run', '--host', 'mirror', '--remote-ok', '--dir', repo, '--', 'sh', '-c', 'echo made > out; exit 4']);

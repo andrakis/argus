@@ -183,13 +183,22 @@ still be many times slower at a build: every file opened or made costs a round t
 - **After the job**, however it ended, what it changed, made or deleted is brought back. All of it arrives
   before any of it is put in place. A file that was also changed on the builder meanwhile is left
   as it is there, and named. If the changes can not be brought back, the job fails (status 75 if it had passed).
-- A job works on the shared folder as before when it is not in a git repository, or was run with
-  `--share-folder`, or the worker can not make the copy; in that last case `argus run` says why.
+- **A job run with `--share-folder`** (many at once in one folder, as a test suite's) gets a copy of
+  its own: the folder's usual copy is first made like the folder (one job at a time, so what changed
+  goes over once for all of them), then cloned for the job. The clone is a reflink, so only what the
+  job writes takes room; a disk that can not make one (not btrfs or XFS) gives no such copies, and
+  those jobs work on the shared folder. A job's own copy is removed once its changes are back; one
+  left by a sender that went away goes after half an hour.
+- A job works on the shared folder as before when it is not in a git repository, or the worker can
+  not make the copy; then `argus run` says why.
 - `slow: ["network"]` then holds back only jobs that get no copy.
 
-The copies are in `~/argus-mirror` on the worker. `"mirror": { "keepFree": "4G" }` (the default)
-is what they leave free on its disk: copies of folders that are gone are removed first, then the longest
-unused. The worker needs `unshare`, `flock` and `setpriv` (util-linux), GNU tar, and a kernel that
+The copies are in `~/argus-mirror` on the worker. `"mirror": { "keepFree": "8G", "maxCache": "10G" }`:
+`keepFree` (8G by default) is what they leave free on its disk, and `maxCache` (no limit by default)
+the most the usual copies take in all. To keep within both, copies of folders that are gone are
+removed first, then the longest unused, but none used in the last 10 minutes or in use; when that is
+not enough, the job works on the shared folder. On a machine that is also someone's own (a laptop),
+leave a good part of the disk free: a quarter or more. The worker needs `unshare`, `flock` and `setpriv` (util-linux), GNU tar, and a kernel that
 lets a user make private mounts: `unshare --user --map-current-user --keep-caps --mount true` says
 nothing when it does. Ubuntu forbids it by default; Debian does not.
 

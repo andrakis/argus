@@ -12,8 +12,12 @@
 #
 # A job that shares its folder with others (--share-folder) has a copy of its own:
 # take and give name it after TOP (OWN, the job), enter finds it in ARGUS_MIRROR_OWN.
-# It begins as a clone of TOP's usual copy (instant on btrfs), so only what differs
-# goes over; once given back it takes that copy's place, if no job is in that one.
+# Its take first makes TOP's usual copy like TOP (one job at a time; the jobs of a
+# test run start together, and what changed goes over once, not once each), then
+# clones it (a reflink: only what the job writes takes room). A disk that can not
+# clone gives no copies of their own: those jobs work on the shared folder. Once
+# given back, the job's copy is removed; one left by a job whose sender went away
+# is removed by a later take, when its lock is free and it is half an hour old.
 what=$1 top=$2
 shift 2
 case "$what" in take|give) own=${1:-}; [ $# -gt 0 ] && shift ;; *) own=${ARGUS_MIRROR_OWN:-} ;; esac
@@ -30,23 +34,25 @@ take|give)
     n=$(ls -d "$HOME"/.nvm/versions/node/v*/bin 2>/dev/null | sort -V | tail -1)
     [ -n "$n" ] && PATH="$n:$PATH"
   fi
-  if [ "$what" = take ] && [ -n "$own" ] && [ ! -d "$copy/tree" ] && [ -d "$base/tree" ]; then
-    mkdir -p "$copy" && cp -a --reflink=auto "$base/tree" "$copy/tree.new" 2>/dev/null && mv "$copy/tree.new" "$copy/tree" ||
-      rm -rf "$copy/tree.new"   # (then it is copied whole)
-  fi
   if [ "$what" = take ]; then
-    mkdir -p "$copy/tree" || exit 1
-    $private mount --bind "$copy/tree" "$copy/tree" 2>/dev/null || { echo '{"no":"it does not let a user make private mounts"}'; exit 0; }
+    # jobs' own copies whose senders went away: their lock free, half an hour old
+    for o in "$root"/*-j[0-9]*; do
+      [ -d "$o" ] && [ -n "$(find "$o" -maxdepth 0 -mmin +30 2>/dev/null)" ] || continue
+      setsid flock -n "$o/lock" rm -rf "$o" </dev/null >/dev/null 2>&1 &
+    done
+    mkdir -p "$base/tree" || exit 1
+    $private mount --bind "$base/tree" "$base/tree" 2>/dev/null || { echo '{"no":"it does not let a user make private mounts"}'; exit 0; }
   fi
-  [ -z "$own" ] && exec flock -n -E 75 "$copy/lock" node "$(dirname "$self")/../lib/mirror.mjs" "$what" "$copy" "$top"
-  flock -n -E 75 "$copy/lock" node "$(dirname "$self")/../lib/mirror.mjs" "$what" "$copy" "$top"; rc=$?
-  if [ "$what" = give ] && [ $rc = 0 ]; then
-    # given back: it becomes the usual copy (the newest there is), or goes
-    mkdir -p "$base"
-    flock -n "$base/lock" sh -c 'rm -rf "$1/tree.old" "$1/base.json"; { [ ! -d "$1/tree" ] || mv "$1/tree" "$1/tree.old"; } &&
-      mv "$2/tree" "$1/tree" && printf "%s\n" "$3" > "$1/top"; rm -rf "$1/tree.old"' - "$base" "$copy" "$top"
-    rm -rf "$copy"
+  mjs="$(dirname "$self")/../lib/mirror.mjs"
+  if [ "$what" = take ] && [ -n "$own" ]; then
+    # the usual copy, made like TOP, then cloned for this job (waiting a while for a job
+    # that is updating it, or working in it)
+    exec flock -w "${ARGUS_MIRROR_WAIT:-300}" -E 75 "$base/lock" node "$mjs" take "$base" "$top" "$copy"
   fi
+  [ -z "$own" ] && exec flock -n -E 75 "$copy/lock" node "$mjs" "$what" "$copy" "$top"
+  flock -n -E 75 "$copy/lock" node "$mjs" "$what" "$copy" "$top"; rc=$?
+  # given back: the job's own copy goes, whatever its sender's ssh does meanwhile
+  if [ "$what" = give ] && [ $rc = 0 ]; then setsid flock "$copy/lock" rm -rf "$copy" </dev/null >/dev/null 2>&1 & fi
   exit $rc
   ;;
 enter)

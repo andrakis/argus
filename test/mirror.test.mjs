@@ -8,6 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { scan, same, merge, sendTree, fetchTree } from '../lib/mirror.mjs';
+import { spawnSync } from 'node:child_process';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'argus-mirror-'));
@@ -131,4 +132,64 @@ test('merge: a folder goes only when it is left empty, and an equal file is not 
   const now = new Map([['a', f('2')], ['b', f('1')]]);
   const r = merge({ sent, changed: new Map([['a', f('2')], ['b', f('3')]]), deleted: [], now: p => now.get(p) || null });
   assert.deepEqual(r, { take: ['b'], drop: [], kept: [] });
+});
+
+test('the copies keep within maxCache: the longest unused make way, never a recent one, nor a job\'s own clone', async () => {
+  const p = pair();
+  p.w('a', 'a');
+  const far = path.dirname(p.copy);
+  const old = (name, hours, bytes) => {
+    const c = path.join(far, name);
+    fs.mkdirSync(path.join(c, 'tree'), { recursive: true });
+    fs.writeFileSync(path.join(c, 'top'), TMP + '\n');
+    fs.writeFileSync(path.join(c, 'tree/f'), Buffer.alloc(bytes, 1));
+    const t = Date.now() / 1000 - hours * 3600; fs.utimesSync(path.join(c, 'top'), t, t);
+    return c;
+  };
+  const MB = 2 ** 20;
+  const oldest = old('oldest', 5, 3 * MB), older = old('older', 3, 3 * MB), recent = old('recent', 0.05, 3 * MB), clone = old('x-j12', 9, 3 * MB);
+  // room for the new copy and one more besides the recent one: the oldest goes
+  assert.equal((await p.send({ maxCache: 7 * MB })).no, undefined);
+  assert.ok(!fs.existsSync(oldest));
+  assert.ok(fs.existsSync(older) && fs.existsSync(recent) && fs.existsSync(clone));
+  // too small even then: it says so, and the recent copy and the clone stay
+  p.w('b', Buffer.alloc(2 * MB, 2));
+  const r = await p.send({ maxCache: MB });
+  assert.match(r.no, /no room for a copy .*the copies within 0 GB/);
+  assert.ok(!fs.existsSync(older), 'the older one went trying');
+  assert.ok(fs.existsSync(recent) && fs.existsSync(clone));
+});
+
+// a filesystem here that makes reflinks (btrfs, XFS)? Else a clone is refused.
+const reflinks = (() => {
+  const a = path.join(TMP, 'reflink-a'), b = path.join(TMP, 'reflink-b');
+  fs.writeFileSync(a, 'x');
+  const ok = spawnSync('cp', ['--reflink=always', a, b]).status === 0;
+  fs.rmSync(a, { force: true }); fs.rmSync(b, { force: true });
+  return ok;
+})();
+
+test('a job of its own: the usual copy is made like the folder, then cloned for it; what the clone changes comes back', async () => {
+  const p = pair();
+  const clone = `${p.copy}-j7`;
+  const cmdClone = path.join(path.dirname(p.copy), '..', 'cmd-clone');
+  fs.writeFileSync(cmdClone, `#!/bin/sh\nif [ "$1" = take ]; then exec "${process.execPath}" "${path.join(ROOT, 'lib', 'mirror.mjs')}" take "${p.copy}" "$2" "${clone}"; fi\nexec "${process.execPath}" "${path.join(ROOT, 'lib', 'mirror.mjs')}" "$1" "${clone}" "$2"\n`, { mode: 0o755 });
+  const o = { ssh: ['sh', '-c'], cmd: cmdClone, top: p.top };
+  p.w('src.c', 'int x;\n'); p.w('build/big.o', Buffer.alloc(200000, 3));
+  const r = await sendTree(o);
+  if (!reflinks) {
+    assert.match(r.no, /can not clone a copy \(no reflinks/);
+    assert.ok(!fs.existsSync(clone), 'no clone is left');
+    alike(p.top, p.tree);                      // the usual copy was brought up to date all the same
+    return;
+  }
+  assert.equal(r.no, undefined);
+  alike(p.top, p.tree);
+  alike(p.top, path.join(clone, 'tree'));
+  // the job writes in its clone; the usual copy is untouched, and only the clone's change comes back
+  p.w('build/out.txt', 'made', path.join(clone, 'tree'));
+  const back = await fetchTree({ ...o, sent: r.sent });
+  assert.equal(back.files, 1);
+  assert.equal(p.r('build/out.txt'), 'made');
+  assert.ok(!fs.existsSync(path.join(p.tree, 'build/out.txt')));
 });

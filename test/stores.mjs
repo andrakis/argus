@@ -5,7 +5,6 @@
 // removed again by dropTestData(). ARGUS_TEST_STORE picks the one e2e.test.mjs uses.
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { PGlite } from '@electric-sql/pglite';
 import { PgStore } from '../server/stores/postgres.mjs';
 import { openSqlite } from '../server/stores/sqlite.mjs';
 import { openJson } from '../server/stores/json.mjs';
@@ -17,7 +16,7 @@ const tag = dir => 'argus_t_' + crypto.createHash('sha1').update(dir).digest('he
 
 export async function makeStore(kind, dir) {
   let s;
-  if (kind === 'postgres') s = new PgStore(new PGlite(), 'pglite');
+  if (kind === 'postgres') { const { PGlite } = await import('@electric-sql/pglite'); s = new PgStore(new PGlite(), 'pglite'); }
   else if (kind === 'sqlite') s = await openSqlite(path.join(dir, 'argus.db'));
   else if (kind === 'json') s = await openJson(path.join(dir, 'argus.jsonl'));
   else if (kind === 'mysql') {

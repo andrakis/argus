@@ -37,13 +37,14 @@ function copyConfig(h) {
 function mirrorConfig(h) {
   if (!h.mirror) return null;
   if (h.copy) throw new Error(`host ${h.name}: copy and mirror exclude each other`);
-  return { keepFree: parseSize((h.mirror === true ? {} : h.mirror).keepFree ?? '4G') };
+  const m = h.mirror === true ? {} : h.mirror;
+  return { keepFree: parseSize(m.keepFree ?? '8G'), maxCache: m.maxCache != null ? parseSize(m.maxCache) : null };
 }
 export function mirrorOf(hc, j) {
   if (!hc?.mirror || !j.gitTop || j.kind === 'hold') return null;
   if (!(hc.shares || []).some(s => j.gitTop.startsWith(s.replace(/\/*$/, '/')))) return null;
   // one that shares its folder (--share-folder) runs beside others in it: a copy of its own
-  return { top: j.gitTop, own: j.folderLock ? null : j.id, keepFree: hc.mirror.keepFree, cmd: hc.runner.replace(/argus-remote-run$/, 'argus-mirror') };
+  return { top: j.gitTop, own: j.folderLock ? null : j.id, keepFree: hc.mirror.keepFree, maxCache: hc.mirror.maxCache ?? null, cmd: hc.runner.replace(/argus-remote-run$/, 'argus-mirror') };
 }
 
 // where a copy worker keeps a repository, and runs a job from a folder in it:
