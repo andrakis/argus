@@ -308,3 +308,20 @@ test('a new job gets the processors the running ones use least; a parked one\'s 
   const r = place({ hosts: [main({ slots: 8, cpus: 8 })], resources: [], jobs: [run, parent, child] });
   assert.deepEqual(r.grants.map(g => [g.id, g.cores, g.pin]), [[child.id, 3, '3-5']]);
 });
+
+test('a job that has run a while is kept twice what it has used, not its whole cap', () => {
+  const T = 1e12, MIN = 60e3;
+  const run = (o = {}) => job({ state: 'running', host: 'main', slotIndex: 0, dir: '/src/g', mem: 3 * GB, cap: 3 * GB, used: 0.25 * GB, peakMem: 0.25 * GB, startedAt: T - 60 * MIN, ...o });
+  // an hour at 250 MB: kept 512 MB (twice its most, at least 512 MB), so a job of 4 GB fits beside it
+  assert.equal(grows(3 * GB, run(), T), 0.5 * GB);
+  assert.equal(grows(3 * GB, run({ peakMem: 1 * GB }), T), 2 * GB);
+  assert.equal(grows(3 * GB, run({ peakMem: 2 * GB }), T), 3 * GB);          // never more than before
+  assert.equal(grows(3 * GB, run({ startedAt: T - 2 * MIN }), T), 3 * GB);   // too soon to tell
+  assert.equal(grows(3 * GB, run()), 3 * GB);                                // no clock: as before
+  const big = job({ dir: '/src/big', mem: 4 * GB });
+  const hosts = [main({ ...roomy({ memAvail: 4.7 * GB, mem: 3 * GB, memOver: 2 * GB }) })];
+  const r = place({ hosts, resources: [], jobs: [run(), big], now: T });
+  assert.deepEqual(r.grants.map(g => g.id), [big.id]);
+  const r2 = place({ hosts, resources: [], jobs: [run({ startedAt: T - MIN }), big], now: T });
+  assert.equal(r2.grants.length, 0);
+});

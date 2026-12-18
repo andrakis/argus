@@ -536,7 +536,7 @@ export class Coordinator {
       return { ...r, external: (this.external.get(r.name) || []).length, down: a && !a.up ? a.why : null };
     });
     const jobs = [...this.jobs.values()].sort((a, b) => a.seq - b.seq);
-    return { hosts, resources, jobs, busyFolders: this.busyFolders };
+    return { hosts, resources, jobs, busyFolders: this.busyFolders, now: t };
   }
 
   schedule() {

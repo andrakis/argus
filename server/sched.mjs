@@ -71,7 +71,7 @@ function pickCpus(h, n) {
   return order.slice(0, n);
 }
 
-export function place({ hosts, resources, jobs, busyFolders = [] }) {
+export function place({ hosts, resources, jobs, busyFolders = [], now = null }) {
   const H = new Map();
   for (const h of hosts) {
     H.set(h.name, {
@@ -108,7 +108,7 @@ export function place({ hosts, resources, jobs, busyFolders = [] }) {
       }
       if (j.slot) h.running++;
       if (j.kind !== 'hold') {
-        const more = parked ? 0 : Math.max(0, grows(j.cap, j) - (j.used || 0));
+        const more = parked ? 0 : Math.max(0, grows(j.cap, j, now) - (j.used || 0));
         h.jobMem += j.used || 0; h.promised += more; if (more) h.keeps.push({ id: j.id, bytes: more });
       }
     }
@@ -258,9 +258,14 @@ export function expects(cap, usual) {
 
 // What a job that runs is taken to grow to. One nothing is known of, under a cap it
 // did not ask for, counts for half of it: few come near, and were every one kept its
-// whole cap, slots would stand idle.
-export function grows(cap, j) {
-  return j.usualMem || j.mem ? expects(cap, j.usualMem) : (cap || 0) / 2;
+// whole cap, slots would stand idle. One that has run GROWN_AFTER (5 minutes) counts
+// for twice the most it has used so far (512 MB at least), if that is less: a job
+// that has used 250 MB for an hour is not kept 3 GB, while others wait for it.
+export const GROWN_AFTER = 5 * 60e3;
+export function grows(cap, j, now = null) {
+  const kept = j.usualMem || j.mem ? expects(cap, j.usualMem) : (cap || 0) / 2;
+  if (now == null || !j.startedAt || now - j.startedAt < GROWN_AFTER || !j.peakMem) return kept;
+  return Math.min(kept, Math.max(2 * j.peakMem, 512 * 2 ** 20));
 }
 
 // Is there memory on this host for the job, with every job there free to grow to
