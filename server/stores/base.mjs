@@ -12,7 +12,8 @@
 //   reads:
 //     load() -> { jobs (live, by seq), recent (ended, newest first, 200),
 //                 hosts [{ name, state }], events (last 200, oldest first), seq }
-//     typical(project, argv) -> seconds (median of the last 5 good runs) | null
+//     runs(project, key, n) -> the last n ended ('done') runs of one job, newest
+//                                first: its key is keyOf(argv) (jobkey.mjs)
 //   logins (awaited):
 //     findToken(hash) -> { name } | null
 //     addToken(name, hash, at), listTokens() -> [{ name, createdAt, lastUsed }],
@@ -21,6 +22,7 @@
 //     addSession(hash, expiresAt, at), deleteSession(hash)
 //     addLoginLink(hash, expiresAt), useLoginLink(hash, now) -> true once
 //   error (the last write's failure), pending (writes waiting), idle()
+import { keyOf } from '../jobkey.mjs';
 
 export class QueuedStore {
   constructor() {
@@ -71,6 +73,7 @@ export function specOf(j) {
     limit: j.limit, report: j.report, expiresAt: j.expiresAt, pid: j.pid, sid: j.sid, pstart: j.pstart,
     pin: j.pin, cancelledBy: j.cancelledBy, typical: j.typical,
     mem: j.mem, cap: j.cap, peakMem: j.peakMem, usualMem: j.usualMem, oom: j.oom,
+    cpuSec: j.cpuSec, usualCores: j.usualCores,
   };
 }
 
@@ -78,7 +81,7 @@ export function specOf(j) {
 export function jobRecord(j) {
   return {
     id: j.id, seq: j.seq, kind: j.kind, project: j.project ?? null, label: j.label ?? null, dir: j.dir ?? null,
-    argv: j.argv || null, needs: j.needs || [], spec: specOf(j), client: j.client || {},
+    argv: j.argv || null, key: j.key ?? keyOf(j.argv), needs: j.needs || [], spec: specOf(j), client: j.client || {},
     state: j.state, host: j.host ?? null, slotIndex: j.slotIndex ?? null, movedTo: j.movedTo ?? null,
     reason: j.reason ?? null, rc: j.rc ?? null, note: j.note ?? null,
     createdAt: j.createdAt, grantedAt: j.grantedAt ?? null, startedAt: j.startedAt ?? null, endedAt: j.endedAt ?? null,

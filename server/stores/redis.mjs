@@ -5,7 +5,8 @@
 //   jobs          sorted set: every job id, by seq
 //   live          set: the ids of waiting, granted and running jobs
 //   ended         sorted set: ended job ids, by end time
-//   runs:KEY      sorted set: "id ms" of good runs of one project's command, by end time
+//   hist:KEY      sorted set: the last 20 ended ('done') ids of one project's job (its
+//                 key, jobkey.mjs), by end time;  histv: set once older jobs are in them
 //   events        sorted set: "000000000123 {json}", by time (the padded id keeps order)
 //   event:id      the last event id
 //   hosts         hash: name -> {state, at, by}
@@ -16,7 +17,8 @@
 //
 // Redis keeps this across restarts only if it is set to save to disk (RDB or AOF).
 import crypto from 'node:crypto';
-import { QueuedStore, jobRecord, recordToJob, median, LIVE_STATES } from './base.mjs';
+import { QueuedStore, jobRecord, recordToJob, LIVE_STATES } from './base.mjs';
+import { keyOf } from '../jobkey.mjs';
 
 const LIVE = new Set(LIVE_STATES);
 
@@ -74,7 +76,23 @@ export class RedisStore extends QueuedStore {
   cmd(...args) { return this.c.sendCommand(args.map(String)); }
   async multi(cmds) { const m = this.c.multi(); for (const a of cmds) m.addCommand(a.map(String)); return m.exec(); }
 
-  async init() { await this.cmd('PING'); }
+  async init() {
+    await this.cmd('PING');
+    if (Number(await this.cmd('EXISTS', this.k('histv')))) return;
+    // jobs from before the history sets: put in them, oldest first
+    const ids = await this.cmd('ZRANGE', this.k('ended'), 0, -1);
+    for (let i = 0; i < ids.length; i += 500) {
+      const cmds = [];
+      for (const r of await this.jobsById(ids.slice(i, i + 500))) {
+        const key = r.key || keyOf(r.argv);
+        if (r.state === 'done' && r.project && key) cmds.push(['ZADD', this.histKey(r.project, key), r.endedAt ?? 0, r.id]);
+      }
+      if (cmds.length) await this.multi(cmds);
+    }
+    await this.cmd('SET', this.k('histv'), '1');
+  }
+
+  histKey(project, key) { return this.k('hist', sha(`${project}\n${key}`)); }
   async close() { await this.c.quit().catch(() => this.c.disconnect()); }
 
   saveJob(j) {
@@ -86,10 +104,10 @@ export class RedisStore extends QueuedStore {
         LIVE.has(r.state) ? ['SADD', this.k('live'), r.id] : ['SREM', this.k('live'), r.id],
       ];
       if (!LIVE.has(r.state)) cmds.push(['ZADD', this.k('ended'), r.endedAt ?? 0, r.id]);
-      if (r.state === 'done' && r.rc === 0 && r.startedAt != null && r.endedAt != null && r.project && r.argv) {
-        const runs = this.k('runs', sha(`${r.project}\n${JSON.stringify(r.argv)}`));
-        cmds.push(['ZADD', runs, r.endedAt, `${r.id} ${r.endedAt - r.startedAt}`]);
-        cmds.push(['ZREMRANGEBYRANK', runs, 0, -21]);     // the last 20 are plenty
+      if (r.state === 'done' && r.project && r.key) {
+        const hist = this.histKey(r.project, r.key);
+        cmds.push(['ZADD', hist, r.endedAt ?? 0, r.id]);
+        cmds.push(['ZREMRANGEBYRANK', hist, 0, -21]);     // the last 20 are plenty
       }
       await this.multi(cmds);
     });
@@ -157,10 +175,9 @@ export class RedisStore extends QueuedStore {
     return { jobs, recent, hosts, events, seq: top.length ? Number(top[0][1]) : 0 };
   }
 
-  async typical(project, argv) {
-    const runs = await this.cmd('ZRANGE', this.k('runs', sha(`${project}\n${JSON.stringify(argv)}`)), 0, 4, 'REV');
-    const m = median(runs.map(x => Number(x.split(' ')[1])));
-    return m == null ? null : m / 1000;
+  async runs(project, key, n = 10) {
+    const ids = await this.cmd('ZRANGE', this.histKey(project, key), 0, n - 1, 'REV');
+    return (await this.jobsById(ids)).filter(r => r.state === 'done').map(recordToJob);
   }
 
   async findToken(hash) {

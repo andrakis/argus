@@ -4,6 +4,8 @@ import os from 'node:os';
 import { place } from './sched.mjs';
 import { expandHome, fillPattern, age, parseSize } from '../lib/util.mjs';
 import { fileLocks, lockHolders } from '../lib/procs.mjs';
+import { keyOf, keyFor } from './jobkey.mjs';
+import { median } from './stores/base.mjs';
 
 const LIVE = new Set(['waiting', 'granted', 'running']);
 const FRESH_MS = 20000;
@@ -193,7 +195,7 @@ export class Coordinator {
     const j = {
       id: `j${seq}`, seq, kind,
       project: spec.project || null, label: spec.label || null, dir: spec.dir || null,
-      argv: spec.argv || null, needs,
+      argv: spec.argv || null, key: kind === 'run' ? keyOf(spec.argv) : null, needs,
       cores: kind === 'hold' ? 0 : spec.cores != null ? Number(spec.cores) : null,   // null: the host's
       slot: kind === 'hold' ? false : spec.slot !== false,
       remoteOk: !!spec.remoteOk, onlyHost: spec.onlyHost || null, movedTo: null,
@@ -223,23 +225,29 @@ export class Coordinator {
       this.event({ kind: 'resumed', jobId: j.id, host: r.host, text: `${j.id} came back running on ${r.host} (was ${r.oldId || '?'}): ${describe(j)}` });
       return j;
     }
-    j.usualMem = this.usualMem(j);
+    Object.assign(j, pastOf(this.recentRuns(j)));    // what is known at once; the store's record follows
     this.jobs.set(j.id, j);
     this.touch(j);
     this.event({ kind: 'queued', jobId: j.id, text: `${j.id} queued by ${who}: ${describe(j)}` });
-    if (j.project && j.argv) this.store.typical(j.project, j.argv).then(s => { if (s) { j.typical = s; this.touch(j); } }).catch(() => {});
+    if (j.project && j.key) {
+      this.store.runs(j.project, j.key, 10).then(rows => {
+        // (this one's own copy of a run first: a peak reported after its end may not be written yet)
+        const mine = this.recentRuns(j), seen = new Set(mine.map(r => r.id));
+        const runs = [...mine, ...rows.filter(r => !seen.has(r.id))].sort((a, b) => (b.endedAt ?? 0) - (a.endedAt ?? 0));
+        const past = pastOf(runs);
+        const before = JSON.stringify([j.typical, j.usualMem, j.usualCores]);
+        Object.assign(j, past);
+        if (this.jobs.has(j.id) && before !== JSON.stringify([j.typical, j.usualMem, j.usualCores])) { this.touch(j); this.schedule(); }
+      }).catch(() => {});
+    }
     this.schedule();
     return j;
   }
 
-  // the most its last good runs (five at most, of those still remembered) used, or null;
-  // one stopped at its cap counts too: it needs that much at least
-  usualMem(j) {
-    if (!j.project || !j.argv) return null;
-    const key = JSON.stringify(j.argv);
-    const used = r => (r.oom === 'cap' ? r.cap : r.rc === 0 ? r.peakMem : null);
-    const runs = this.recent.filter(r => used(r) && r.project === j.project && JSON.stringify(r.argv) === key).slice(0, 5);
-    return runs.length ? Math.max(...runs.map(used)) : null;
+  // its earlier runs that this coordinator still has in memory (same project and key), newest first
+  recentRuns(j) {
+    if (!j.project || !j.key) return [];
+    return this.recent.filter(r => r.state === 'done' && r.project === j.project && keyFor(r) === j.key);
   }
 
   get(id) { return this.jobs.get(id) || this.recent.find(j => j.id === id) || null; }
@@ -254,6 +262,7 @@ export class Coordinator {
       host: j.host, slotIndex: j.slotIndex, main: h ? !!h.main : null,
       ssh: h && !h.main ? h.ssh : null, runner: h && !h.main ? h.runner : null, nice: h ? h.nice : null,
       cap: j.cap || null, swap: h ? h.swap : 0, used: j.state === 'running' ? j.used ?? null : null, peakMem: j.peakMem || null, oom: j.oom || null,
+      cpuSec: j.cpuSec ?? null, usualMem: j.usualMem ?? null, usualCores: j.usualCores ?? null,
       copy: h && h.copy && j.gitTop ? copyPaths(h, j) : null, mirror: mirrorOf(h, j), gitTop: j.gitTop || null,
       // (a slot lent by a job waiting on its own has no file in the list: the first one's name, .N)
       slotLock: h && j.slotIndex != null ? h.slotLocks[j.slotIndex] || (h.slotLocks.length ? `${h.slotLocks[0]}.${j.slotIndex}` : null) : null,
@@ -403,6 +412,16 @@ export class Coordinator {
     for (const [id, n] of Object.entries(rep.jobMem || {})) {
       const j = this.jobs.get(id);
       if (j && j.host === name && Number.isFinite(n)) { j.used = n; j.peakMem = Math.max(j.peakMem || 0, n); }
+    }
+    // the most each job used between reports (sampled often), and its processor time;
+    // a job that has just ended gets the last of it in its record
+    for (const [id, p] of Object.entries(rep.jobPeak || {})) {
+      const j = this.jobs.get(id) || this.recent.find(x => x.id === id);
+      if (!j || j.host !== name || !p) continue;
+      let more = false;
+      if (Number.isFinite(p.mem) && p.mem > (j.peakMem || 0)) { j.peakMem = p.mem; more = true; }
+      if (Number.isFinite(p.cpu) && p.cpu > (j.cpuSec || 0)) { j.cpuSec = Math.round(p.cpu * 100) / 100; more = true; }
+      if (more && !this.jobs.has(id)) this.store.saveJob(j);
     }
     const killed = new Set(rep.killed || []);
     h.kills = h.kills.filter(k => !killed.has(k.jobId) && this.now() - k.at < 120000);
@@ -597,4 +616,25 @@ export function describe(j) {
   if (j.kind === 'hold') return `hold ${j.needs.join(', ')}${j.label ? ` (${j.label})` : ''}`;
   const cmd = (j.argv || []).join(' ');
   return `${j.project ? `[${j.project}] ` : ''}${cmd.length > 120 ? cmd.slice(0, 117) + '...' : cmd}${j.needs.length ? ` (needs ${j.needs.join(', ')})` : ''}`;
+}
+
+// What a job's past runs say (runs: ended ones, newest first). Each looks at the
+// last five that count for it:
+//   typical     seconds: the median of good runs (status 0)
+//   usualMem    bytes: the most a good run used; one stopped at its cap counts its
+//               cap, as it needs that much at least
+//   usualCores  processors: the most a good run kept busy on average (its
+//               processor time over its time), to a tenth
+export function pastOf(runs) {
+  const good = runs.filter(r => r.rc === 0 && r.startedAt != null && r.endedAt != null);
+  const t = median(good.slice(0, 5).map(r => (r.endedAt - r.startedAt) / 1000));
+  const used = r => (r.oom === 'cap' ? r.cap : r.rc === 0 ? r.peakMem : null);
+  const mem = runs.filter(r => used(r)).slice(0, 5).map(used);
+  const cores = good.filter(r => r.cpuSec != null && r.endedAt - r.startedAt >= 1000).slice(0, 5)
+    .map(r => r.cpuSec / ((r.endedAt - r.startedAt) / 1000));
+  return {
+    typical: t ?? null,
+    usualMem: mem.length ? Math.max(...mem) : null,
+    usualCores: cores.length ? Math.ceil(Math.max(...cores) * 10) / 10 : null,
+  };
 }

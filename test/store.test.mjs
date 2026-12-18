@@ -7,6 +7,7 @@ import path from 'node:path';
 import { KINDS, makeStore } from './stores.mjs';
 import { storeSpec, openStore } from '../server/stores/index.mjs';
 import { openJson } from '../server/stores/json.mjs';
+import { keyOf } from '../server/jobkey.mjs';
 
 const T0 = Date.UTC(2026, 11, 1, 12, 0, 0);
 const MIN = 60000, DAY = 86400e3;
@@ -73,16 +74,39 @@ for (const kind of KINDS) {
       assert.deepEqual(h, { vm: 'pause', builder: 'active' });
     });
 
-    test('typical: the median of the last five good runs of the same command', async () => {
-      const runs = [5, 50, 7, 6, 8, 9].map((m, i) => job(100 + i, {
-        state: 'done', rc: 0, argv: ['make', 'all'], startedAt: T0 + i * DAY, endedAt: T0 + i * DAY + m * MIN,
+    test('runs: the ended runs of one job, found by what it is, newest first, with what they used', async () => {
+      const runs = [5, 50, 7].map((m, i) => job(100 + i, {
+        state: 'done', rc: 0, argv: ['make', '-s', '-j4', 'all'], startedAt: T0 + i * DAY, endedAt: T0 + i * DAY + m * MIN,
+        peakMem: (i + 1) * 1e8, cpuSec: 30 + i,
       }));
-      runs.push(job(120, { state: 'done', rc: 2, argv: ['make', 'all'], startedAt: T0, endedAt: T0 + 99 * MIN }));   // a failure: not counted
+      runs.push(job(110, { state: 'done', rc: 2, argv: ['make', '-o', 'x', 'all'], startedAt: T0 + 5 * DAY, endedAt: T0 + 5 * DAY + MIN }));
+      runs.push(job(111, { state: 'cancelled', argv: ['make', 'all'], endedAt: T0 + 6 * DAY }));   // did not end by itself
+      runs.push(job(112, { state: 'running', argv: ['make', 'all'], startedAt: T0 + 7 * DAY }));
       for (const r of runs) s.saveJob(r);
       await s.idle();
-      assert.equal(await s.typical('p', ['make', 'all']), 8 * 60);    // 50,7,6,8,9 -> 8
-      assert.equal(await s.typical('p', ['make', 'none']), null);
-      assert.equal(await s.typical('q', ['make', 'all']), null);
+      const all = keyOf(['make', 'all']);
+      const got = await s.runs('p', all, 10);
+      assert.deepEqual(got.map(r => r.id), ['j110', 'j102', 'j101', 'j100']);
+      assert.equal(got[1].peakMem, 3e8);
+      assert.equal(got[1].cpuSec, 32);
+      assert.equal(got[1].endedAt - got[1].startedAt, 7 * MIN);
+      assert.deepEqual((await s.runs('p', all, 2)).map(r => r.id), ['j110', 'j102']);
+      assert.deepEqual(await s.runs('p', keyOf(['make', 'none'])), []);
+      assert.deepEqual(await s.runs('q', all), []);
+    });
+
+    test('runs: older records without a key get theirs when the store opens', async () => {
+      // as a record from before keys was saved: the key forgotten, as each store keeps it
+      if (kind === 'sqlite') s.run('update jobs set job_key = null');
+      else if (kind === 'postgres' || kind === 'mysql') await s.q('update jobs set job_key = null');
+      else if (kind === 'json') for (const r of s.jobs.values()) delete r.key;
+      else if (kind === 'redis') {
+        const keys = await s.cmd('KEYS', s.k('hist', '*'));
+        await s.cmd('DEL', s.k('histv'), ...keys);
+      }
+      if (kind !== 'json') assert.deepEqual(await s.runs('p', keyOf(['make', 'all'])), []);
+      await s.init();
+      assert.deepEqual((await s.runs('p', keyOf(['make', 'all']))).map(r => r.id), ['j110', 'j102', 'j101', 'j100']);
     });
 
     test('tokens: found by hash, listed, used, revoked', async () => {

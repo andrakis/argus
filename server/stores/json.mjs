@@ -8,7 +8,8 @@
 // it answers a login question or writes.
 import fs from 'node:fs';
 import path from 'node:path';
-import { QueuedStore, jobRecord, recordToJob, median, LIVE_STATES } from './base.mjs';
+import { QueuedStore, jobRecord, recordToJob, LIVE_STATES } from './base.mjs';
+import { keyFor } from '../jobkey.mjs';
 
 const LIVE = new Set(LIVE_STATES);
 const KEEP_ENDED = 2000;
@@ -202,13 +203,11 @@ export class JsonStore extends QueuedStore {
     return { jobs, recent, hosts, events, seq };
   }
 
-  async typical(project, argv) {
-    const key = JSON.stringify(argv);
-    const runs = [...this.jobs.values()]
-      .filter(j => j.project === project && JSON.stringify(j.argv) === key && j.state === 'done' && j.rc === 0 && j.startedAt != null && j.endedAt != null)
-      .sort((a, b) => b.endedAt - a.endedAt).slice(0, 5);
-    const m = median(runs.map(j => j.endedAt - j.startedAt));
-    return m == null ? null : m / 1000;
+  async runs(project, key, n = 10) {
+    this.catchUp();
+    return [...this.jobs.values()]
+      .filter(j => j.project === project && j.state === 'done' && keyFor(j) === key)
+      .sort((a, b) => (b.endedAt ?? 0) - (a.endedAt ?? 0)).slice(0, n).map(recordToJob);
   }
 
   async findToken(hash) { this.catchUp(); const t = this.tokens.get(hash); return t ? { name: t.name } : null; }

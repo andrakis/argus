@@ -1,7 +1,9 @@
 // MySQL or MariaDB, through mysql2 (an optional package, loaded only for this
 // store). One schema for both: times are BIGINT milliseconds, JSON is text, and
 // insert-or-update is ON DUPLICATE KEY UPDATE with VALUES(), which both know.
-import { QueuedStore, jobRecord, recordToJob, median, LIVE_STATES } from './base.mjs';
+import crypto from 'node:crypto';
+import { QueuedStore, jobRecord, recordToJob, LIVE_STATES } from './base.mjs';
+import { keyOf } from '../jobkey.mjs';
 
 const SCHEMA = [
   [
@@ -22,7 +24,14 @@ const SCHEMA = [
     `create table if not exists sessions (hash char(64) primary key, created_at bigint not null, expires_at bigint not null)`,
     `create table if not exists login_links (hash char(64) primary key, expires_at bigint not null, used_at bigint)`,
   ],
+  // what a job is, for its history (jobkey.mjs), as a hash: filled in for older rows by init()
+  [
+    'alter table jobs add column job_key char(64)',
+    'create index jobs_key on jobs (project, job_key, ended_at)',
+  ],
 ];
+
+const sha = s => (s == null ? null : crypto.createHash('sha256').update(s).digest('hex'));
 
 const live = LIVE_STATES.map(s => `'${s}'`).join(',');
 
@@ -71,6 +80,8 @@ export class MysqlStore extends QueuedStore {
         for (const s of SCHEMA[v]) await c.query(s);
         await c.query('update argus_schema set version = ?', [v + 1]);
       }
+      const [old] = await c.query('select id, argv from jobs where job_key is null and argv is not null');
+      for (const r of old) await c.query('update jobs set job_key = ? where id = ?', [sha(keyOf(JSON.parse(r.argv))), r.id]);
     } finally {
       await c.query("select release_lock('argus_schema')").catch(() => {});
       c.release();
@@ -82,14 +93,14 @@ export class MysqlStore extends QueuedStore {
   saveJob(j) {
     const r = jobRecord(j);
     this.write(() => this.q(`insert into jobs (id, seq, kind, project, label, dir, argv, needs, spec, client, state, host,
-        slot_index, moved_to, reason, rc, note, created_at, granted_at, started_at, ended_at, argv_key)
-      values (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?, sha2(?, 256))
+        slot_index, moved_to, reason, rc, note, created_at, granted_at, started_at, ended_at, argv_key, job_key)
+      values (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?, sha2(?, 256), ?)
       on duplicate key update state=values(state), host=values(host), slot_index=values(slot_index), moved_to=values(moved_to),
         reason=values(reason), rc=values(rc), note=values(note), granted_at=values(granted_at), started_at=values(started_at),
         ended_at=values(ended_at), spec=values(spec)`,
     [r.id, r.seq, r.kind, r.project, r.label, r.dir, JSON.stringify(r.argv), JSON.stringify(r.needs), JSON.stringify(r.spec),
       JSON.stringify(r.client), r.state, r.host, r.slotIndex, r.movedTo, r.reason, r.rc, r.note,
-      r.createdAt, r.grantedAt, r.startedAt, r.endedAt, JSON.stringify(r.argv)]));
+      r.createdAt, r.grantedAt, r.startedAt, r.endedAt, JSON.stringify(r.argv), sha(r.key)]));
   }
 
   event(e) {
@@ -130,11 +141,9 @@ export class MysqlStore extends QueuedStore {
     return { jobs, recent, hosts, events, seq };
   }
 
-  async typical(project, argv) {
-    const rows = await this.q(`select ended_at - started_at as ms from jobs where project = ? and argv_key = sha2(?, 256)
-      and state = 'done' and rc = 0 and started_at is not null order by ended_at desc limit 5`, [project, JSON.stringify(argv)]);
-    const m = median(rows.map(r => Number(r.ms)));
-    return m == null ? null : m / 1000;
+  async runs(project, key, n = 10) {
+    return (await this.q(`select * from jobs where project = ? and job_key = ? and state = 'done'
+      order by ended_at desc limit ?`, [project, sha(key), n])).map(rowToJob);
   }
 
   async findToken(hash) {

@@ -383,6 +383,53 @@ test('a job gets its host\'s cap unless it asks, and its peak is kept for the ne
   }
 });
 
+test('a job finds its past runs by what it is, also in the store; a peak reported after its end still counts', async () => {
+  coord.setHostState('main', 'drain', 'test');
+  const kept = coord.recent;
+  try {
+    const a = coord.createJob({ argv: ['make', '-s', '-j4', '-o', 'all', 'test-hist'], project: 'p', dir: dir('hist1') }, 'test');
+    coord.setHostState('main', 'active', 'test');
+    coord.started(a.id, { pid: 1, sid: 1, pstart: 1 });
+    coord.done(a.id, { rc: 0 });
+    a.startedAt = a.endedAt - 10000;
+    // the agent's next report carries what it sampled before the end
+    const mem = { total: 8 * 2 ** 30, available: 6 * 2 ** 30 };
+    coord.report('main', { cpus: 4, busy: 0, mem, jobPeak: { [a.id]: { mem: 7e8, cpu: 12 } } });
+    assert.equal(a.peakMem, 7e8);
+    assert.equal(a.cpuSec, 12);
+    coord.report('main', { cpus: 4, busy: 0, mem, jobPeak: { [a.id]: { mem: 6e8, cpu: 11 } } });   // never less
+    assert.equal(a.peakMem, 7e8);
+    coord.store.saveJob(a);
+    await coord.store.idle();
+    coord.setHostState('main', 'drain', 'test');
+    const wrapped = ['bash', '-c', 'source ~/.nvm/nvm.sh >/dev/null && make test-hist'];
+    const b = coord.createJob({ argv: wrapped, project: 'p', dir: dir('hist2') }, 'test');
+    assert.equal(b.key, a.key);
+    assert.equal(b.usualMem, 7e8);
+    assert.equal(b.usualCores, 1.2);
+    assert.equal(b.typical, 10);
+    coord.cancel(b.id, 'test');
+    // gone from memory (a restart, or 200 jobs since): the store still has it
+    coord.recent = [];
+    const c = coord.createJob({ argv: ['make', 'test-hist'], project: 'p', dir: dir('hist3') }, 'test');
+    assert.equal(c.usualMem, null);
+    for (let i = 0; i < 100 && c.usualMem == null; i++) await new Promise(r => setTimeout(r, 10));
+    assert.equal(c.usualMem, 7e8);
+    assert.equal(c.usualCores, 1.2);
+    assert.equal(coord.view(c).usualMem, 7e8);
+    coord.cancel(c.id, 'test');
+    // another project's job of the same name is not this one
+    const d = coord.createJob({ argv: ['make', 'test-hist'], project: 'q', dir: dir('hist4') }, 'test');
+    await new Promise(r => setTimeout(r, 50));
+    assert.equal(d.usualMem, null);
+    coord.cancel(d.id, 'test');
+  } finally {
+    coord.recent = [...coord.recent, ...kept];
+    coord.hosts.get('main').report = null;
+    coord.setHostState('main', 'active', 'test');
+  }
+});
+
 test('a conflict reported after the start puts the job back in the queue', async () => {
   coord.setHostState('main', 'drain', 'test');
   const j = coord.createJob({ argv: ['true'], dir: dir('t12') }, 'test');

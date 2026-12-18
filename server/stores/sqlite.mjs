@@ -3,7 +3,8 @@
 // argusd and `argusd admin` may use the file at once: WAL, and a busy timeout.
 import fs from 'node:fs';
 import path from 'node:path';
-import { QueuedStore, jobRecord, recordToJob, median, LIVE_STATES } from './base.mjs';
+import { QueuedStore, jobRecord, recordToJob, LIVE_STATES } from './base.mjs';
+import { keyOf } from '../jobkey.mjs';
 
 // each entry once, in order; PRAGMA user_version counts how many have run
 const SCHEMA = [
@@ -24,6 +25,9 @@ const SCHEMA = [
      created_at integer not null, last_used integer);
    create table sessions (hash text primary key, created_at integer not null, expires_at integer not null);
    create table login_links (hash text primary key, expires_at integer not null, used_at integer);`,
+  // what a job is, for its history (jobkey.mjs): filled in for older rows by init()
+  `alter table jobs add column job_key text;
+   create index jobs_key on jobs (project, job_key, ended_at);`,
 ];
 
 const live = LIVE_STATES.map(s => `'${s}'`).join(',');
@@ -63,6 +67,9 @@ export class SqliteStore extends QueuedStore {
       let v = this.db.prepare('pragma user_version').get().user_version;
       for (; v < SCHEMA.length; v++) this.db.exec(SCHEMA[v]);
       this.db.exec(`pragma user_version = ${SCHEMA.length}`);
+      for (const r of this.all('select id, argv from jobs where job_key is null and argv is not null')) {
+        this.run('update jobs set job_key = ? where id = ?', keyOf(JSON.parse(r.argv)), r.id);
+      }
       this.db.exec('commit');
     } catch (e) {
       this.db.exec('rollback');
@@ -75,14 +82,14 @@ export class SqliteStore extends QueuedStore {
   saveJob(j) {
     const r = jobRecord(j);
     this.write(() => this.run(`insert into jobs (id, seq, kind, project, label, dir, argv, needs, spec, client, state, host,
-        slot_index, moved_to, reason, rc, note, created_at, granted_at, started_at, ended_at)
-      values (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+        slot_index, moved_to, reason, rc, note, created_at, granted_at, started_at, ended_at, job_key)
+      values (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
       on conflict (id) do update set state=excluded.state, host=excluded.host, slot_index=excluded.slot_index,
         moved_to=excluded.moved_to, reason=excluded.reason, rc=excluded.rc, note=excluded.note, granted_at=excluded.granted_at,
         started_at=excluded.started_at, ended_at=excluded.ended_at, spec=excluded.spec`,
     r.id, r.seq, r.kind, r.project, r.label, r.dir, JSON.stringify(r.argv), JSON.stringify(r.needs), JSON.stringify(r.spec),
     JSON.stringify(r.client), r.state, r.host, r.slotIndex, r.movedTo, r.reason, r.rc, r.note,
-    r.createdAt, r.grantedAt, r.startedAt, r.endedAt));
+    r.createdAt, r.grantedAt, r.startedAt, r.endedAt, r.key));
   }
 
   event(e) {
@@ -122,11 +129,9 @@ export class SqliteStore extends QueuedStore {
     return { jobs, recent, hosts, events, seq };
   }
 
-  async typical(project, argv) {
-    const rows = this.all(`select ended_at - started_at as ms from jobs where project = ? and argv = ? and state = 'done'
-      and rc = 0 and started_at is not null order by ended_at desc limit 5`, project, JSON.stringify(argv));
-    const m = median(rows.map(r => Number(r.ms)));
-    return m == null ? null : m / 1000;
+  async runs(project, key, n = 10) {
+    return this.all(`select * from jobs where project = ? and job_key = ? and state = 'done'
+      order by ended_at desc limit ?`, project, key, n).map(rowToJob);
   }
 
   async findToken(hash) {
@@ -165,7 +170,7 @@ function rowToJob(r) {
   const j = v => (v == null ? null : JSON.parse(v));
   return recordToJob({
     id: r.id, seq: Number(r.seq), kind: r.kind, project: r.project, label: r.label, dir: r.dir,
-    argv: j(r.argv), needs: j(r.needs), spec: j(r.spec), client: j(r.client), state: r.state, host: r.host,
+    argv: j(r.argv), key: r.job_key ?? undefined, needs: j(r.needs), spec: j(r.spec), client: j(r.client), state: r.state, host: r.host,
     slotIndex: r.slot_index, movedTo: r.moved_to, reason: r.reason, rc: r.rc, note: r.note,
     createdAt: r.created_at, grantedAt: r.granted_at, startedAt: r.started_at, endedAt: r.ended_at,
   });

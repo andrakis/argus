@@ -3,7 +3,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { QueuedStore, jobRecord, recordToJob, median, LIVE_STATES } from './base.mjs';
+import { QueuedStore, jobRecord, recordToJob, LIVE_STATES } from './base.mjs';
+import { keyOf } from '../jobkey.mjs';
 
 const MIGRATIONS = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'migrations');
 
@@ -48,6 +49,13 @@ export class PgStore extends QueuedStore {
           throw new Error(`migration ${f}: ${e.message}`);
         }
       }
+      // rows from before job_key: their keys, worked out here
+      const old = (await c.query('select id, argv from jobs where job_key is null and argv is not null')).rows;
+      for (let i = 0; i < old.length; i += 500) {
+        const part = old.slice(i, i + 500);
+        await c.query('update jobs set job_key = v.k from unnest($1::text[], $2::text[]) as v(id, k) where jobs.id = v.id',
+          [part.map(r => r.id), part.map(r => keyOf(r.argv))]);
+      }
     } finally {
       await c.query('select pg_advisory_unlock(7317001)').catch(() => {});
       if (c !== this.db) c.release();
@@ -59,13 +67,13 @@ export class PgStore extends QueuedStore {
   saveJob(j) {
     const r = jobRecord(j);
     this.write(() => this.q(`insert into jobs (id, seq, kind, project, label, dir, argv, needs, spec, client, state, host, slot_index,
-        moved_to, reason, rc, note, created_at, granted_at, started_at, ended_at)
-      values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21)
+        moved_to, reason, rc, note, created_at, granted_at, started_at, ended_at, job_key)
+      values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22)
       on conflict (id) do update set state=$11, host=$12, slot_index=$13, moved_to=$14, reason=$15, rc=$16, note=$17,
         granted_at=$19, started_at=$20, ended_at=$21, spec=$9`,
     [r.id, r.seq, r.kind, r.project, r.label, r.dir, JSON.stringify(r.argv), JSON.stringify(r.needs),
       JSON.stringify(r.spec), JSON.stringify(r.client), r.state, r.host, r.slotIndex, r.movedTo, r.reason,
-      r.rc, r.note, ts(r.createdAt), ts(r.grantedAt), ts(r.startedAt), ts(r.endedAt)]));
+      r.rc, r.note, ts(r.createdAt), ts(r.grantedAt), ts(r.startedAt), ts(r.endedAt), r.key]));
   }
 
   event(e) {
@@ -106,11 +114,10 @@ export class PgStore extends QueuedStore {
     return { jobs, recent, hosts, events, seq };
   }
 
-  async typical(project, argv) {
-    const r = await this.q(`select extract(epoch from (ended_at - started_at)) as s from jobs
-      where project = $1 and argv = $2 and state = 'done' and rc = 0 and started_at is not null
-      order by ended_at desc limit 5`, [project, JSON.stringify(argv)]);
-    return median(r.rows.map(x => Number(x.s)));
+  async runs(project, key, n = 10) {
+    const r = await this.q(`select * from jobs where project = $1 and job_key = $2 and state = 'done'
+      order by ended_at desc limit $3`, [project, key, n]);
+    return r.rows.map(rowToJob);
   }
 
   async findToken(hash) {
@@ -157,7 +164,7 @@ export class PgStore extends QueuedStore {
 function rowToJob(r) {
   return recordToJob({
     id: r.id, seq: Number(r.seq), kind: r.kind, project: r.project, label: r.label, dir: r.dir,
-    argv: r.argv, needs: r.needs, spec: r.spec, client: r.client, state: r.state, host: r.host,
+    argv: r.argv, key: r.job_key ?? undefined, needs: r.needs, spec: r.spec, client: r.client, state: r.state, host: r.host,
     slotIndex: r.slot_index, movedTo: r.moved_to, reason: r.reason, rc: r.rc, note: r.note,
     createdAt: ms(r.created_at), grantedAt: ms(r.granted_at), startedAt: ms(r.started_at), endedAt: ms(r.ended_at),
   });
