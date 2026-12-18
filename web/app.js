@@ -274,6 +274,11 @@ function hostBox(hst, i, s, run) {
       hst.mountsOk === false ? sp('bad', ' shares not mounted') : null),
     h('div', { class: 'ln' }, sp('lbl', 'load'), (hst.load || []).map(l => [loadText(l, hst.cpus), ' ']),
       hst.uptime ? sp('dim', `· up ${age(hst.uptime)}`) : null),
+    // its busiest tasks, Argus's and others': how many, in every machine's box (above the
+    // list, so the buttons stay put as it grows)
+    h('div', { class: 'ln tasks' }, sp('lbl', 'tasks'), sp('dim', String(lines)),
+      h('button', { onclick: () => setLines(lines - 1), title: 'list fewer of the busiest tasks, in every machine\'s box' }, '−'),
+      h('button', { onclick: () => setLines(lines + 1), title: 'list more of the busiest tasks, in every machine\'s box' }, '+')),
     h('div', { class: 'procs' }, tops),
   ];
   const post = state => () => act('POST', `/api/hosts/${hst.name}/state`, { state });
@@ -281,9 +286,7 @@ function hostBox(hst, i, s, run) {
     hst.state !== 'active' ? h('button', { onclick: post('active'), title: 'take jobs again' }, 'resume') : null,
     hst.state === 'active' ? h('button', { onclick: post('drain'), title: 'take no new jobs; running ones finish' }, 'drain') : null,
     hst.state !== 'pause' ? h('button', { class: 'danger', onclick: post('pause'), title: 'take no new jobs, and stop the running ones until resumed' }, 'pause') : null,
-    h('button', { onclick: () => setMini(hst.name, true), title: 'make it small, at the side of this page; it takes jobs as before' }, 'minimize'),
-    h('button', { onclick: () => setLines(lines - 1), title: `list fewer of the busiest processes (${lines} now), in every machine's box` }, '−'),
-    h('button', { onclick: () => setLines(lines + 1), title: `list more of the busiest processes (${lines} now), in every machine's box` }, '+'));
+    h('button', { onclick: () => setMini(hst.name, true), title: 'make it small, at the side of this page; it takes jobs as before' }, 'minimize'));
   return h('section', { class: `box mach${x.down ? ' off' : ''}` },
     h('div', { class: 'bt' }, hst.name), h('div', { class: 'br' }, tags), body, keys);
 }
