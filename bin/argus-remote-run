@@ -50,6 +50,8 @@ while IFS= read -r ar_line; do
 done
 # shellcheck disable=SC1090
 . "$ar_r/$ar_id.env"
+# how many processors it is given, for a script to size its own work by
+[ "$ar_cores" -gt 0 ] 2>/dev/null && export ARGUS_CORES="$ar_cores"
 rm -f "$ar_r/$ar_id.env"
 # this worker's own settings for its jobs (PATH, say), if it has any
 # shellcheck disable=SC1090

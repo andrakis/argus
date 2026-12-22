@@ -59,7 +59,8 @@ not change what runs.
      runs at once: a host takes jobs while its processors and memory have room for them),
      `cores` (the processors a job counts for when it asks for none and has no past runs to go
      by; each job is pinned to that many of the host's least used processors), `nice`,
-     `overcommit` (processors a host may be over by, default 1), and for workers
+     `overcommit` (processors a host may be over by, default 1), `loadMax` (while a host runs jobs, a
+     1-minute load past this many per processor stops new ones there; default 1.25), and for workers
      `ssh` (the target for `ssh`) and `shares` (the folders it mounts; a job may go there only from
      under one of them), and `slow`: what a worker is slow at, `["network"]` (on Wi-Fi, say, or
      mounting the folders over a slow link) and/or `["cpu"]`. A job marked `argus run --heavy

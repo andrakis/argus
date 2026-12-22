@@ -203,6 +203,7 @@ export class Coordinator {
       cores: kind === 'hold' ? 0 : spec.cores != null ? Number(spec.cores) : null,   // null: the host's
       slot: kind === 'hold' ? false : spec.slot !== false,
       remoteOk: !!spec.remoteOk, onlyHost: spec.onlyHost || null, movedTo: null,
+      here: !spec.remoteOk && spec.here ? String(spec.here).slice(0, 200) : null,   // why it may not leave
       heavy: kind === 'hold' ? [] : kinds(spec.heavy, 'heavy'),
       mem: kind === 'hold' || spec.mem == null ? null : sizeOf(spec.mem), cap: null,   // asked for; the cap where it runs
       gitTop: kind === 'hold' ? null : (spec.gitTop ? String(spec.gitTop) : null),
@@ -262,7 +263,7 @@ export class Coordinator {
     return {
       id: j.id, kind: j.kind, state: j.state, version: j.version,
       project: j.project, label: j.label, dir: j.dir, argv: j.argv, needs: j.needs,
-      cores: j.cores, pin: j.pin || null, slot: j.slot, remoteOk: j.remoteOk, onlyHost: j.onlyHost, movedTo: j.movedTo, heavy: j.heavy || [], tags: j.tags || [],
+      cores: j.cores, pin: j.pin || null, slot: j.slot, remoteOk: j.remoteOk, here: j.here || null, onlyHost: j.onlyHost, movedTo: j.movedTo, heavy: j.heavy || [], tags: j.tags || [],
       host: j.host, slotIndex: j.slotIndex, main: h ? !!h.main : null,
       ssh: h && !h.main ? h.ssh : null, runner: h && !h.main ? h.runner : null, nice: h ? h.nice : null, slow: h ? h.slow || [] : [],
       cap: j.cap || null, swap: h ? h.swap : 0, used: j.state === 'running' ? j.used ?? null : null, peakMem: j.peakMem || null, oom: j.oom || null,
@@ -533,6 +534,7 @@ export class Coordinator {
         // just started, and no word from its agent yet: nothing known of its memory or processors
         starting: !fresh && this.startedAt != null && t - this.startedAt < STARTING_MS, slow: hc.slow, copy: !!hc.copy, mirror: !!hc.mirror, projects: hc.projects, tags: hc.tags,
         cpus: fresh ? h.report.cpus : null, busy: fresh ? h.report.busy : null,
+        load: fresh ? h.report.load ?? null : null, loadMax: hc.loadMax,
         mem: hc.mem, memReserve: hc.memReserve, memOver: hc.memOver,
         memTotal: fresh ? h.report.mem?.total ?? null : null, memAvail: fresh ? h.report.mem?.available ?? null : null,
         mountsOk: fresh ? h.report.mountsOk !== false : null,

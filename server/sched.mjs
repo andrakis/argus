@@ -11,7 +11,9 @@
 //            tags[] (only jobs carrying one of these, if set), mem (the memory cap of a
 //            job that names none), memTotal, memAvail (bytes, or null: not known),
 //            memReserve (bytes never promised to jobs), memOver (bytes that may be
-//            promised beyond memAvail: what its swap would carry) }
+//            promised beyond memAvail: what its swap would carry), load (its load
+//            averages, or null), loadMax (load per processor past which it takes no
+//            new job while it runs any, default 1.25) }
 // resources: { name, capacity, host (jobs needing it run there), quiet[] (hosts
 //            it keeps quiet), onBusy: 'wait'|'pause', external (users outside Argus),
 //            down (why it does not answer, if it does not) }
@@ -21,7 +23,8 @@
 //            mem (the cap it asks for), cap (the one it runs under), used (bytes now),
 //            usualMem (the most its last good runs used, or null), usualCores (the
 //            most processors they kept busy, or null), pin (the processors it runs on),
-//            heavy[] ('cpu', 'network': what it leans on), gitTop (its repository), tags[] }
+//            heavy[] ('cpu', 'network': what it leans on), gitTop (its repository), tags[],
+//            here (why it may not leave the main host, when it may not) }
 // busyFolders: folders whose lock is held outside Argus
 //
 // A host takes jobs while its processors and its memory have room for them: a
@@ -214,6 +217,12 @@ export function place({ hosts, resources, jobs, busyFolders = [], now = null }) 
       }
       if (h.state === 'pause') { why.push(`${h.name} is paused`); continue; }
       if (h.state === 'drain') { why.push(`${h.name} is drained`); continue; }
+      // a run queue well past its processors: what runs there is slowed already, by
+      // whatever runs it (jobs that run more than their processors, or work outside Argus)
+      if (j.slot && overloaded(h)) {
+        why.push(`${h.name} has a load of ${h.load[0].toFixed(1)} on its ${h.cpus} processors (it takes no new job over ${(h.cpus * loadMax(h)).toFixed(1)})`);
+        continue;
+      }
       if (quiet.has(h.name) && j.slot) { why.push(`${h.name} is kept quiet`); continue; }
       const room = memRoom(h, j);
       if (room) {
@@ -240,6 +249,9 @@ export function place({ hosts, resources, jobs, busyFolders = [], now = null }) 
     }
     if (!grant) {
       for (const b of blockedOn) reserved.add(b);
+      // one that may not go elsewhere says so, while another host could have it
+      if (!j.remoteOk && !target && hosts.some(x => !x.main && x.state === 'active' && x.fresh))
+        why.push(`it stays on ${hosts.find(x => x.main)?.name || 'the main host'}: ${j.here || 'it was queued without --remote-ok'}`);
       reasons.set(j.id, why.join('; ') || 'no host can run it');
       continue;
     }
@@ -319,6 +331,12 @@ export function memRoom(h, j) {
 }
 
 // what of the job's heavy use this host is slow at (the main host never counts as slow)
+// load per processor past which a host that runs jobs takes no new one
+export const loadMax = h => h.loadMax ?? 1.25;
+export function overloaded(h) {
+  return h.running > 0 && !!h.cpus && Array.isArray(h.load) && h.load[0] > h.cpus * loadMax(h);
+}
+
 export function slowFor(h, j) {
   if (h.main) return [];
   const mirrored = h.mirror && j.gitTop;
