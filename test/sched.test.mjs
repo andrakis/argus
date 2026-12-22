@@ -376,14 +376,14 @@ test('a host whose load is well past its processors takes no new job: it goes el
   const b = job({ dir: '/src/b', cores: 2 });
   const r = place({ hosts: [main({ load: [25.6, 25, 25] }), host('vm', { load: [0, 0, 0] })], resources: [], jobs: [run, a, b] });
   assert.deepEqual(r.grants.map(g => [g.id, g.host]), [[a.id, 'vm']]);
-  assert.match(r.reasons.get(b.id), /main has a load of 25\.6 on its 10 processors \(it takes no new job over 12\.5\)/);
+  assert.match(r.reasons.get(b.id), /main has a load of 25\.6 on its 10 processors \(it takes no new job over 10\.0\)/);
   // under its limit, or running nothing of Argus's (so nothing waits for ever), it takes them
-  const r2 = place({ hosts: [main({ load: [12, 12, 12] })], resources: [], jobs: [run, job({ dir: '/src/c', cores: 2 })] });
+  const r2 = place({ hosts: [main({ load: [9.5, 9, 9] })], resources: [], jobs: [run, job({ dir: '/src/c', cores: 2 })] });
   assert.equal(r2.grants.length, 1);
   const r3 = place({ hosts: [main({ load: [40, 40, 40] })], resources: [], jobs: [job({ dir: '/src/d', cores: 2 })] });
   assert.equal(r3.grants.length, 1);
   // loadMax sets the limit
-  const r4 = place({ hosts: [main({ load: [16, 16, 16], loadMax: 2 })], resources: [], jobs: [run, job({ dir: '/src/e', cores: 2 })] });
+  const r4 = place({ hosts: [main({ load: [12, 12, 12], loadMax: 1.25 })], resources: [], jobs: [run, job({ dir: '/src/e', cores: 2 })] });
   assert.equal(r4.grants.length, 1);
 });
 

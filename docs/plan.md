@@ -5,7 +5,9 @@ for every project, started by people or by AI coding sessions. It decides **wher
 job runs, so that
 
 - no machine is piled up (a build waits, or goes to an idle machine, instead of pushing a
-  10-processor machine's load past 10);
+  10-processor machine's load past 10): while a host runs jobs, a 1-minute load over its
+  processor count (times `loadMax`, default 1) lets it take no new one, and a make's `-j` is held to
+  the processors its job is pinned to (`--fit-make`);
 - a shared resource, such as a Chrome that tests drive over the DevTools protocol (CDP), is used by
   one job at a time;
 - a machine that is busy with something else (its Chrome is running a browser test, or its owner

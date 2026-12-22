@@ -13,7 +13,8 @@
 //            memReserve (bytes never promised to jobs), memOver (bytes that may be
 //            promised beyond memAvail: what its swap would carry), load (its load
 //            averages, or null), loadMax (load per processor past which it takes no
-//            new job while it runs any, default 1.25) }
+//            new job while it runs any, default 1: a load of
+//            its processor count) }
 // resources: { name, capacity, host (jobs needing it run there), quiet[] (hosts
 //            it keeps quiet), onBusy: 'wait'|'pause', external (users outside Argus),
 //            down (why it does not answer, if it does not) }
@@ -332,7 +333,7 @@ export function memRoom(h, j) {
 
 // what of the job's heavy use this host is slow at (the main host never counts as slow)
 // load per processor past which a host that runs jobs takes no new one
-export const loadMax = h => h.loadMax ?? 1.25;
+export const loadMax = h => h.loadMax ?? 1;
 export function overloaded(h) {
   return h.running > 0 && !!h.cpus && Array.isArray(h.load) && h.load[0] > h.cpus * loadMax(h);
 }
