@@ -123,4 +123,9 @@ node tools/demo.mjs   # the page with made-up machines and jobs, at http://127.0
 
 ## License
 
-MIT, see [LICENSE](LICENSE).
+GNU Affero General Public License, version 3 or (at your option) any later
+version: see [LICENSE](LICENSE) and [NOTICE](NOTICE). If you run a modified Argus
+for others over a network, offer them its source.
+
+Versions up to and including commit 1cd4445 were released under the MIT License,
+and copies of those keep it.

@@ -2,6 +2,7 @@
   "name": "argus",
   "version": "0.1.0",
   "description": "Run heavy jobs on a few home machines where and when there is room for them",
+  "license": "AGPL-3.0-or-later",
   "type": "module",
   "private": true,
   "bin": {
