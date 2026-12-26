@@ -6,6 +6,7 @@ import { expandHome, fillPattern, age, parseSize } from '../lib/util.mjs';
 import { fileLocks, lockHolders } from '../lib/procs.mjs';
 import { keyOf, keyFor } from './jobkey.mjs';
 import { median } from './stores/base.mjs';
+import { HANG_DEFAULTS, newWatch, noteOutput, noteProcs, noteCpu, suspectOf, longestQuiet } from './hang.mjs';
 
 const LIVE = new Set(['waiting', 'granted', 'running']);
 const FRESH_MS = 20000;
@@ -95,7 +96,24 @@ export function normalizeConfig(c) {
     resources: (c.resources || []).map(r => ({ capacity: 1, quiet: [], onBusy: 'wait', ...r })),
     folderLock: c.folderLock ? expandHome(c.folderLock) : null,
     defaults: { cores: 3, limit: 14400, report: 7200, ...(c.defaults || {}) },
+    hangs: hangConfig(c.hangs),
   };
+}
+
+// when a running job is said to look stuck (server/hang.mjs): times as durations
+// ("5m", or seconds), overdue as a multiple of its usual time, cpuIdle in processors
+function hangConfig(x = {}) {
+  const ms = (v, d) => (v == null ? d : typeof v === 'number' ? v * 1000 : parseDurationMs(v));
+  return {
+    overdue: Number(x.overdue ?? HANG_DEFAULTS.overdue), cpuIdle: Number(x.cpuIdle ?? HANG_DEFAULTS.cpuIdle),
+    minQuiet: ms(x.minQuiet, HANG_DEFAULTS.minQuiet), maxQuiet: ms(x.maxQuiet, HANG_DEFAULTS.maxQuiet),
+    noHistory: ms(x.noHistory, HANG_DEFAULTS.noHistory), pastDue: ms(x.pastDue, HANG_DEFAULTS.pastDue),
+  };
+}
+function parseDurationMs(v) {
+  const m = /^(\d+(?:\.\d+)?)\s*(ms|s|m|h)?$/.exec(String(v).trim());
+  if (!m) throw new Error(`hangs: not a duration: ${v}`);
+  return Number(m[1]) * { ms: 1, s: 1000, m: 60000, h: 3600000 }[m[2] || 's'];
 }
 
 export class Coordinator {
@@ -268,6 +286,7 @@ export class Coordinator {
       ssh: h && !h.main ? h.ssh : null, runner: h && !h.main ? h.runner : null, nice: h ? h.nice : null, slow: h ? h.slow || [] : [],
       cap: j.cap || null, swap: h ? h.swap : 0, used: j.state === 'running' ? j.used ?? null : null, peakMem: j.peakMem || null, oom: j.oom || null,
       cpuSec: j.cpuSec ?? null, usualMem: j.usualMem ?? null, usualCores: j.usualCores ?? null,
+      suspect: this.suspectView(j),
       copy: h && h.copy && j.gitTop ? copyPaths(h, j) : null, mirror: mirrorOf(h, j), gitTop: j.gitTop || null,
       // (a slot lent by a job waiting on its own has no file in the list: the first one's name, .N)
       slotLock: h && j.slotIndex != null ? h.slotLocks[j.slotIndex] || (h.slotLocks.length ? `${h.slotLocks[0]}.${j.slotIndex}` : null) : null,
@@ -311,7 +330,40 @@ export class Coordinator {
     const j = this.jobs.get(id);
     if (!j || j.state !== 'granted') throw new Error(`${id} is not granted`);
     Object.assign(j, { state: 'running', startedAt: this.now(), pid: pid || null, sid: sid || null, pstart: pstart || null, lastSeen: this.now() });
+    j.watch = newWatch(this.now());
     this.touch(j);
+  }
+
+  // ---- hang warnings (server/hang.mjs) ----
+  watchOf(j) { return j.watch || (j.watch = newWatch(this.now())); }   // (one running before a restart: from now)
+
+  // from its client: how long since its output had a new line, and any byte
+  output(id, b = {}) {
+    const j = this.jobs.get(id);
+    if (!j || j.state !== 'running') return;
+    j.lastSeen = this.now();
+    noteOutput(this.watchOf(j), this.now(), { lineQuiet: Number(b.lineQuiet), bytesQuiet: Number(b.bytesQuiet), known: b.known !== false });
+  }
+
+  suspectView(j) {
+    if (!j.suspectSince || j.state !== 'running') return null;
+    const s = suspectOf(j, this.now(), this.config.hangs);
+    return s ? { ...s, since: j.suspectSince } : null;
+  }
+
+  // a warning that comes or goes is an event, and wakes the job's client
+  checkHangs(t) {
+    const parents = new Set([...this.jobs.values()].filter(x => x.parent).map(x => x.parent));
+    for (const j of this.jobs.values()) {
+      if (j.state !== 'running' || j.kind === 'hold') continue;
+      const s = parents.has(j.id) ? null : suspectOf({ ...j, watch: this.watchOf(j) }, t, this.config.hangs);
+      if (!!s === !!j.suspectSince) continue;
+      j.suspectSince = s ? t : null;
+      this.event(s
+        ? { kind: 'suspect', jobId: j.id, host: j.host, text: `${j.id} on ${j.host} may be stuck: ${s.text}` }
+        : { kind: 'progress', jobId: j.id, host: j.host, text: `${j.id} on ${j.host} gets somewhere again` });
+      this.touch(j);
+    }
   }
 
   // the job could not take its slot (an old lock file was held): wait again, and
@@ -334,7 +386,8 @@ export class Coordinator {
 
   finish(j, state, { rc = null, note = null } = {}) {
     if (!this.jobs.has(j.id)) return;
-    Object.assign(j, { state, rc, note: note || j.note, endedAt: this.now(), cancel: false });
+    if (j.watch && j.state === 'running') j.maxQuiet = longestQuiet(j.watch, this.now());
+    Object.assign(j, { state, rc, note: note || j.note, endedAt: this.now(), cancel: false, suspectSince: null });
     this.jobs.delete(j.id);
     this.recent.unshift(j);
     if (this.recent.length > 200) this.recent.length = 200;
@@ -455,6 +508,11 @@ export class Coordinator {
       let more = false;
       if (Number.isFinite(p.mem) && p.mem > (j.peakMem || 0)) { j.peakMem = p.mem; more = true; }
       if (Number.isFinite(p.cpu) && p.cpu > (j.cpuSec || 0)) { j.cpuSec = Math.round(p.cpu * 100) / 100; more = true; }
+      if (j.state === 'running' && this.jobs.has(id)) {
+        const w = this.watchOf(j);
+        noteCpu(w, this.now(), p.cpu, this.config.hangs.cpuIdle);
+        noteProcs(w, this.now(), p.procs);
+      }
       if (more && !this.jobs.has(id)) this.store.saveJob(j);
     }
     const killed = new Set(rep.killed || []);
@@ -510,6 +568,7 @@ export class Coordinator {
       this.finish(j, 'lost', { note: 'client lost' });
     }
     for (const h of this.hosts.values()) for (const [k, until] of h.blocked) if (until < t) h.blocked.delete(k);
+    this.checkHangs(t);
     this.computeExternal();
     if (t - this.lastSample >= 60000) { this.lastSample = t; this.sample(); }
     this.schedule();
@@ -671,6 +730,7 @@ export function describe(j) {
 //               cap, as it needs that much at least
 //   usualCores  processors: the most a good run kept busy on average (its
 //               processor time over its time), to a tenth
+//   usualQuiet  seconds: the longest a good run went without progress (hang.mjs)
 export function pastOf(runs) {
   const good = runs.filter(r => r.rc === 0 && r.startedAt != null && r.endedAt != null);
   const t = median(good.slice(0, 5).map(r => (r.endedAt - r.startedAt) / 1000));
@@ -682,5 +742,6 @@ export function pastOf(runs) {
     typical: t ?? null,
     usualMem: mem.length ? Math.max(...mem) : null,
     usualCores: cores.length ? Math.ceil(Math.max(...cores) * 10) / 10 : null,
+    usualQuiet: (q => (q.length ? Math.max(...q) : null))(good.slice(0, 5).map(r => r.maxQuiet).filter(Number.isFinite)),
   };
 }

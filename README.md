@@ -41,6 +41,10 @@ A waiting job queued for one host (`--host H`) can be let go with `argus unpin I
 wherever there is room, or sent to another with `argus move ID HOST --force`; its `argus run` keeps
 waiting and runs it where it is granted. A running job stays where it is.
 
+A running job that looks stuck (long past its usual time with no progress, or quiet in its output,
+its processes and its processor time alike) is marked `suspect` in `argus status` and on the page, and
+its `argus run` says so on stderr: a warning to look into, never a stop.
+
 `argus help` has the options. How jobs are placed, and why, is in [docs/plan.md](docs/plan.md).
 
 ## Settings

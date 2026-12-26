@@ -383,6 +383,39 @@ test('unpin and move refuse a job that runs, and unpin one that is not pinned', 
   }
 });
 
+test('hang warning: a quiet job is said to be suspect on its client\'s stderr, not stopped, and clears when it prints again', async () => {
+  const saved = coord.config.hangs;
+  coord.config.hangs = { ...saved, minQuiet: 1000, noHistory: 1500, maxQuiet: 5000, pastDue: 0 };
+  const d = dir('t64');
+  const log = path.join(TMP, 't64.log');
+  const fd = fs.openSync(log, 'w');
+  // its output is a file, as a job's under c4-lock is
+  const c = spawn(process.execPath, [path.join(ROOT, 'lib', 'cli.mjs'), 'run', '--dir', d, '--', 'sh', '-c', 'echo start; sleep 4; echo second; sleep 1'], {
+    env: { ...process.env, ARGUS_URL: url, ARGUS_TOKEN: TOKEN, ARGUS_CONFIG_DIR: TMP, ARGUS_PROGRESS_MS: '200' }, stdio: ['ignore', fd, fd] });
+  const exited = new Promise(r => c.on('exit', code => r(code)));
+  fs.closeSync(fd);
+  // its agent's word: the same two processes, and processor time that does not grow (and
+  // the host reporting at all, so that it takes the job just after the coordinator starts)
+  let j = null;
+  const agent = setInterval(() => coord.report('main', { cpus: 4, busy: 0, mountsOk: true, jobPeak: j ? { [j.id]: { mem: 1 << 20, cpu: 0.1, procs: 2 } } : {} }), 200);
+  try {
+    j = await until(() => [...coord.jobs.values()].find(x => x.dir === d && x.state === 'running'), 15000, 'it runs');
+    assert.equal(await exited, 0, 'it ran to its end');
+  } finally {
+    clearInterval(agent);
+    coord.config.hangs = saved;
+    c.kill();
+  }
+  const out = fs.readFileSync(log, 'utf8');
+  const warned = out.search(new RegExp(`${j.id} may be stuck \\(a warning: nothing is stopped for it\\): quiet \\d+ s, no new processes, little processor time`));
+  const cleared = out.indexOf(`${j.id} gets somewhere again`);
+  assert.ok(warned >= 0, `warned:\n${out}`);
+  assert.ok(cleared > warned && out.indexOf('second') < cleared, `cleared after it printed again:\n${out}`);
+  const ev = coord.events.filter(e => e.jobId === j.id).map(e => e.kind);
+  assert.ok(ev.includes('suspect') && ev.indexOf('progress') > ev.indexOf('suspect'), ev.join(' '));
+  assert.ok(Number.isFinite(j.maxQuiet) && j.maxQuiet >= 3, `its longest quiet is kept with the run (${j.maxQuiet})`);
+});
+
 // a program that takes far more than its cap, with a detached one beside it
 const EATER = `require('child_process').spawn('sleep', ['47.5'], { detached: true, stdio: 'ignore' });
   setTimeout(() => { const a = []; for (let i = 0; i < 60; i++) a.push(Buffer.alloc(10 << 20, 1)); console.log('survived'); }, 300);`;

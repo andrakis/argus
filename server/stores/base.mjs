@@ -73,7 +73,7 @@ export function specOf(j) {
     limit: j.limit, report: j.report, expiresAt: j.expiresAt, pid: j.pid, sid: j.sid, pstart: j.pstart,
     pin: j.pin, cancelledBy: j.cancelledBy, typical: j.typical,
     mem: j.mem, cap: j.cap, peakMem: j.peakMem, usualMem: j.usualMem, oom: j.oom,
-    cpuSec: j.cpuSec, usualCores: j.usualCores,
+    cpuSec: j.cpuSec, usualCores: j.usualCores, maxQuiet: j.maxQuiet, usualQuiet: j.usualQuiet,
   };
 }
 

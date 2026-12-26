@@ -45,7 +45,9 @@ test('a shell wrapper that only loads nvm is what it runs', () => {
 test('past runs: the usual time of good ones, their most memory and processors, a stop at the cap', () => {
   const T = 1e12;
   const run = (secs, o = {}) => ({ state: 'done', rc: 0, startedAt: T, endedAt: T + secs * 1000, ...o });
-  assert.deepEqual(pastOf([]), { typical: null, usualMem: null, usualCores: null });
+  assert.deepEqual(pastOf([]), { typical: null, usualMem: null, usualCores: null, usualQuiet: null });
+  // the longest a good run went without progress (hang warnings); a failed one's does not count
+  assert.equal(pastOf([run(10, { maxQuiet: 40 }), run(10, { maxQuiet: 90 }), run(10, { rc: 1, maxQuiet: 900 })]).usualQuiet, 90);
   const p = pastOf([
     run(10, { peakMem: 3e8, cpuSec: 12 }),          // 1.2 processors
     run(20, { peakMem: 5e8, cpuSec: 10 }),
@@ -62,17 +64,17 @@ test('past runs: the usual time of good ones, their most memory and processors, 
   assert.equal(pastOf(many).usualMem, 1e8);
 });
 
-test("the agent reads each job's scope: memory less its page cache, and its processor time", () => {
+test("the agent reads each job's scope: memory less its page cache, its processor time and its processes", () => {
   const slice = fs.mkdtempSync(path.join(os.tmpdir(), 'argus-slice-'));
   try {
     const scope = (name, files) => {
       fs.mkdirSync(path.join(slice, name));
       for (const [f, v] of Object.entries(files)) fs.writeFileSync(path.join(slice, name, f), v);
     };
-    scope('argus-job-j7-123.scope', { 'memory.current': '500000000\n', 'memory.stat': 'anon 1\nactive_file 100000000\ninactive_file 50000000\n', 'cpu.stat': 'usage_usec 2500000\nuser_usec 2000000\n' });
+    scope('argus-job-j7-123.scope', { 'memory.current': '500000000\n', 'memory.stat': 'anon 1\nactive_file 100000000\ninactive_file 50000000\n', 'cpu.stat': 'usage_usec 2500000\nuser_usec 2000000\n', 'cgroup.procs': '41\n42\n' });
     scope('argus-job-j8-9.scope', { 'memory.current': '1000\n', 'memory.stat': 'anon 1000\n' });     // no cpu.stat
     scope('other.scope', { 'memory.current': '5\n', 'memory.stat': '' });
-    assert.deepEqual(jobStats(slice), { j7: { mem: 350000000, cpu: 2.5 }, j8: { mem: 1000, cpu: null } });
+    assert.deepEqual(jobStats(slice), { j7: { mem: 350000000, cpu: 2.5, pids: [41, 42] }, j8: { mem: 1000, cpu: null, pids: [] } });
     assert.deepEqual(jobStats(path.join(slice, 'none')), {});
   } finally { fs.rmSync(slice, { recursive: true, force: true }); }
 });

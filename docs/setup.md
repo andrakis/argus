@@ -84,6 +84,11 @@ not change what runs.
      through an ssh tunnel on `host:port`, is `"runsOn": "laptop", "about": "Chrome Dev, tunnelled"`.
    - `defaults`: `cores`, `limit` (seconds before a job is stopped, 0 for never), `report` (seconds
      before a stall report).
+   - `hangs`, when a running job is said to look stuck (a warning only; see docs/plan.md, Managing):
+     `overdue` (times its usual time, default 3), `pastDue` (and at least this long past it, `"5m"`),
+     `minQuiet` and `maxQuiet` (its quiet window, from its history, between these: `"5m"`, `"60m"`),
+     `noHistory` (the window of a job with none, `"20m"`), `cpuIdle` (processors of time that still
+     count as quiet, 0.05). Durations as `"90s"`, `"5m"`, `"1h"`, or a number of seconds.
    - Taking over from an older lock script: `slotLocks` on a host (lock files, one per slot, that
      the old script takes) and `folderLock` (its per-folder lock file, with `{md5_12}` for the
      first 12 hex digits of the folder's MD5). A slot whose file is held counts as taken, and

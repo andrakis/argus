@@ -129,6 +129,20 @@ From the page and the CLI:
 - **pause** a host: drain, and stop (SIGSTOP) its running jobs until **resume**;
 - **resume** a host: active again, stopped jobs continue.
 
+A running job that looks stuck gets a **warning**, never a stop: in `argus status` ("suspect: quiet
+25 min, no new processes, little processor time, 59 min so far, usually done in 2 min"), on the page,
+in `--json` (`suspect`), as an event, and on the stderr of the `argus run` that runs it, so the session
+that started it can look into it. It is suspect when it is overdue (3 times its usual time, and 5
+minutes past it) with no progress for its quiet window; or when its output, its processes and its
+processor time have all been quiet for that window; or when its output only repeats lines it has
+printed lately. Progress is a new line of output (its client reads its stdout and stderr when they are
+files) or a new process in it (its host's agent reads its scope); processor time never counts, as an
+emulator stuck in a guest's loop is as busy as a working one. The quiet window is half again the
+longest stretch its last good runs went without progress (kept with each run), so a test that is
+quiet by design is let be; before that is known, its usual time; with no history, 20 minutes. The
+warning clears when progress comes again. A job waiting on jobs of its own (a test suite) is not
+judged. The thresholds are `hangs` in the settings (docs/setup.md).
+
 Time limits and stall reports carry over from `c4-lock`: a job running past `--report` (default
 2 h) gets a report (its processes, their CPU over a minute, its files open for writing and their
 last lines); past `--limit` (default 4 h; 0 for none) it is stopped.
