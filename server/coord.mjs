@@ -96,6 +96,7 @@ export function normalizeConfig(c) {
     resources: (c.resources || []).map(r => ({ capacity: 1, quiet: [], onBusy: 'wait', ...r })),
     folderLock: c.folderLock ? expandHome(c.folderLock) : null,
     defaults: { cores: 3, limit: 14400, report: 7200, ...(c.defaults || {}) },
+    hangWarnings: c.hangWarnings === true,   // off unless asked for (README: Hang detection)
     hangs: hangConfig(c.hangs),
   };
 }
@@ -222,6 +223,7 @@ export class Coordinator {
       slot: kind === 'hold' ? false : spec.slot !== false,
       remoteOk: !!spec.remoteOk, onlyHost: spec.onlyHost || null, movedTo: null,
       here: !spec.remoteOk && spec.here ? String(spec.here).slice(0, 200) : null,   // why it may not leave
+      hangWarn: spec.hangWarn === false ? false : undefined,                        // --no-hang-warn
       heavy: kind === 'hold' ? [] : kinds(spec.heavy, 'heavy'),
       mem: kind === 'hold' || spec.mem == null ? null : sizeOf(spec.mem), cap: null,   // asked for; the cap where it runs
       gitTop: kind === 'hold' ? null : (spec.gitTop ? String(spec.gitTop) : null),
@@ -346,17 +348,22 @@ export class Coordinator {
   }
 
   suspectView(j) {
-    if (!j.suspectSince || j.state !== 'running') return null;
+    if (!j.suspectSince || j.state !== 'running' || !this.config.hangWarnings) return null;
     const s = suspectOf(j, this.now(), this.config.hangs);
     return s ? { ...s, since: j.suspectSince } : null;
   }
 
-  // a warning that comes or goes is an event, and wakes the job's client
+  // a warning that comes or goes is an event, and wakes the job's client. With
+  // hangWarnings off (or the job run with --no-hang-warn) there are none, and any
+  // standing one goes without a word.
   checkHangs(t) {
+    const on = this.config.hangWarnings;
     const parents = new Set([...this.jobs.values()].filter(x => x.parent).map(x => x.parent));
     for (const j of this.jobs.values()) {
       if (j.state !== 'running' || j.kind === 'hold') continue;
-      const s = parents.has(j.id) ? null : suspectOf({ ...j, watch: this.watchOf(j) }, t, this.config.hangs);
+      const judged = on && j.hangWarn !== false && !parents.has(j.id);
+      if (!judged) { if (j.suspectSince) { j.suspectSince = null; this.touch(j); } continue; }
+      const s = suspectOf({ ...j, watch: this.watchOf(j) }, t, this.config.hangs);
       if (!!s === !!j.suspectSince) continue;
       j.suspectSince = s ? t : null;
       this.event(s

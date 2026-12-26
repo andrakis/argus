@@ -68,7 +68,7 @@ export class QueuedStore {
 // the parts of a job that have no column of their own
 export function specOf(j) {
   return {
-    cores: j.cores, slot: j.slot, remoteOk: j.remoteOk, here: j.here, onlyHost: j.onlyHost, folderLock: j.folderLock, heavy: j.heavy,
+    cores: j.cores, slot: j.slot, remoteOk: j.remoteOk, here: j.here, hangWarn: j.hangWarn, onlyHost: j.onlyHost, folderLock: j.folderLock, heavy: j.heavy,
     gitTop: j.gitTop, envPass: j.envPass, tags: j.tags, parent: j.parent,
     limit: j.limit, report: j.report, expiresAt: j.expiresAt, pid: j.pid, sid: j.sid, pstart: j.pstart,
     pin: j.pin, cancelledBy: j.cancelledBy, typical: j.typical,

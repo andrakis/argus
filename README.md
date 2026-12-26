@@ -29,10 +29,14 @@ Ctrl+C behave as if run directly.
 ## Quick look
 
 ```
-argus run [--needs chrome-9222] [--remote-ok] [--heavy network] [--mem 3G] [--host H] [--no-slot] -- CMD...
+argus run [--needs chrome-9222] [--remote-ok] [--heavy network] [--mem 3G] [--host H] [--no-slot]
+          [--no-hang-warn] -- CMD...
 argus hold chrome-9222 --for 30m     # take a resource by hand; argus release ID
-argus status                         # machines, resources, running and waiting jobs
-argus cancel ID | move ID HOST [--force] | unpin ID | drain HOST | pause HOST | resume HOST
+argus status                         # machines, resources, running and waiting jobs (and suspects)
+argus cancel ID                      # a waiting or running job
+argus move ID HOST [--force]         # send a waiting job to HOST (--force: one queued with --host, pinned to HOST)
+argus unpin ID                       # a waiting job's --host or move let go: it runs wherever there is room
+argus drain HOST | pause HOST | resume HOST
 argus login-link                     # a one-time link that logs a browser in (or set a password)
 argus reload                         # the coordinator reads its settings again
 ```
@@ -40,10 +44,6 @@ argus reload                         # the coordinator reads its settings again
 A waiting job queued for one host (`--host H`) can be let go with `argus unpin ID`, so it runs
 wherever there is room, or sent to another with `argus move ID HOST --force`; its `argus run` keeps
 waiting and runs it where it is granted. A running job stays where it is.
-
-A running job that looks stuck (long past its usual time with no progress, or quiet in its output,
-its processes and its processor time alike) is marked `suspect` in `argus status` and on the page, and
-its `argus run` says so on stderr: a warning to look into, never a stop.
 
 `argus help` has the options. How jobs are placed, and why, is in [docs/plan.md](docs/plan.md).
 
@@ -111,6 +111,36 @@ After editing `config.json` or `server.env`, `argus reload` (or `systemctl --use
 applies hosts, resources, defaults, the page's address and its password at once. Jobs keep running,
 and a job on a host that was removed runs on to its end. A file with a mistake is refused, and the
 old settings stay. The store and the listening address take effect at the next restart.
+
+## Hang detection
+
+Argus can warn when a running job looks stuck, so that whoever runs it can look into it. It is a
+warning only: nothing is stopped for it. It is off unless the coordinator's `config.json` says
+
+```json
+{ "hangWarnings": true }
+```
+
+(and `argus reload` turns it on or off at once). A job is **suspect** when
+
+- it has run 3 times its usual time (and 5 minutes past it) with no progress, busy or not;
+- or its output, its processes and its processor time have all been quiet for its quiet window;
+- or its output only repeats lines it printed lately, with no new process, for that window.
+
+Progress is a new line of output or a new process in the job. Its `argus run` client reads the job's
+stdout and stderr when they are files; the agent on the job's host reads its processes and its
+processor time from the job's scope. Processor time never counts as progress on its own: an emulator
+stuck in a guest's loop is as busy as a working one. The quiet window comes from the job's history:
+half again the longest stretch its last good runs went without progress (each run keeps its own), so
+a test that is quiet for a long time by design is let be; before that is known, its usual time; with
+no history, 20 minutes. The warning clears when progress comes again. A job that waits on jobs of its
+own, such as a test suite, is not judged.
+
+A suspect job shows in `argus status` ("suspect: quiet 25 min, no new processes, little processor
+time, 59 min so far, usually done in 2 min"), in `argus status --json` (`suspect`), on the page, as an
+event, and on the stderr of its `argus run`, so the session that started it sees it there.
+`argus run --no-hang-warn` keeps one job out of it. The thresholds are `hangs` in `config.json`
+([docs/setup.md](docs/setup.md)).
 
 ## Documents
 

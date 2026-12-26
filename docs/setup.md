@@ -84,6 +84,7 @@ not change what runs.
      through an ssh tunnel on `host:port`, is `"runsOn": "laptop", "about": "Chrome Dev, tunnelled"`.
    - `defaults`: `cores`, `limit` (seconds before a job is stopped, 0 for never), `report` (seconds
      before a stall report).
+   - `hangWarnings`: `true` turns hang warnings on (off by default; the README's Hang detection).
    - `hangs`, when a running job is said to look stuck (a warning only; see docs/plan.md, Managing):
      `overdue` (times its usual time, default 3), `pastDue` (and at least this long past it, `"5m"`),
      `minQuiet` and `maxQuiet` (its quiet window, from its history, between these: `"5m"`, `"60m"`),

@@ -386,6 +386,7 @@ test('unpin and move refuse a job that runs, and unpin one that is not pinned', 
 test('hang warning: a quiet job is said to be suspect on its client\'s stderr, not stopped, and clears when it prints again', async () => {
   const saved = coord.config.hangs;
   coord.config.hangs = { ...saved, minQuiet: 1000, noHistory: 1500, maxQuiet: 5000, pastDue: 0 };
+  coord.config.hangWarnings = true;
   const d = dir('t64');
   const log = path.join(TMP, 't64.log');
   const fd = fs.openSync(log, 'w');
@@ -404,6 +405,7 @@ test('hang warning: a quiet job is said to be suspect on its client\'s stderr, n
   } finally {
     clearInterval(agent);
     coord.config.hangs = saved;
+    coord.config.hangWarnings = false;
     c.kill();
   }
   const out = fs.readFileSync(log, 'utf8');
@@ -414,6 +416,39 @@ test('hang warning: a quiet job is said to be suspect on its client\'s stderr, n
   const ev = coord.events.filter(e => e.jobId === j.id).map(e => e.kind);
   assert.ok(ev.includes('suspect') && ev.indexOf('progress') > ev.indexOf('suspect'), ev.join(' '));
   assert.ok(Number.isFinite(j.maxQuiet) && j.maxQuiet >= 3, `its longest quiet is kept with the run (${j.maxQuiet})`);
+});
+
+test('hang warnings are off unless the settings turn them on; --no-hang-warn keeps a job out', async () => {
+  const { normalizeConfig } = await import('../server/coord.mjs');
+  assert.equal(normalizeConfig({ hosts: [] }).hangWarnings, false);
+  assert.equal(normalizeConfig({ hosts: [], hangWarnings: true }).hangWarnings, true);
+  // a job an hour into a usual minute, with nothing to show for it
+  const stuck = (spec = {}) => {
+    const j = coord.createJob({ argv: ['true'], dir: dir(`t65-${Math.random()}`), ...spec }, 'test');
+    coord.jobs.delete(j.id);   // (kept out of the placer: judged as if it ran)
+    Object.assign(j, { state: 'running', host: 'main', startedAt: coord.now() - 3600000, typical: 60 });
+    j.watch = { ...coord.watchOf(j), since: coord.now() - 3600000, lastProgress: coord.now() - 3600000 };
+    coord.jobs.set(j.id, j);
+    return j;
+  };
+  const a = stuck(), b = stuck({ hangWarn: false });
+  try {
+    coord.config.hangWarnings = false;
+    coord.checkHangs(coord.now());
+    assert.equal(a.suspectSince ?? null, null, 'off: no warning');
+    assert.equal(coord.suspectView(a), null);
+    coord.config.hangWarnings = true;
+    coord.checkHangs(coord.now());
+    assert.ok(a.suspectSince, 'on: a warning');
+    assert.match(coord.suspectView(a).text, /usually done in 60 s/);
+    assert.equal(b.suspectSince ?? null, null, '--no-hang-warn: none for it');
+    coord.config.hangWarnings = false;
+    coord.checkHangs(coord.now());
+    assert.equal(a.suspectSince, null, 'turned off again: the warning goes');
+  } finally {
+    coord.config.hangWarnings = false;
+    for (const j of [a, b]) coord.finish(j, 'cancelled', { note: 'test' });
+  }
 });
 
 // a program that takes far more than its cap, with a detached one beside it
