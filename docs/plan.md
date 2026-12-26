@@ -140,12 +140,18 @@ argus run [OPTIONS] -- CMD [ARGS...]   wait for a grant, run CMD, exit with its 
 argus hold RES [--for 30m]             take a resource by hand; prints a lease id
 argus release ID
 argus status [--json]                  hosts, resources, running and waiting jobs
-argus cancel ID | move ID HOST
+argus cancel ID | move ID HOST [--force] | unpin ID
 argus drain HOST | pause HOST | resume HOST
 argus agent                            run the agent (on a host, as a service)
 argus login-link                       a one-time link that logs a browser in
 argus token create NAME                a token for an agent or a client
 ```
+
+`move` and `unpin` change a waiting job only, and its client keeps waiting. A job queued with
+`--host H` moves elsewhere only with `--force`, which pins it to the new host instead; `unpin` drops
+its host (`--host`, or an earlier move) so the placer chooses. Neither lets a job queued without
+`--remote-ok` leave the main host, nor frees it from a resource bound to one host. Both are logged
+with who did it, and kept with the job across a restart of the coordinator.
 
 `argus status` and `argus run`'s waiting lines are written to be read by an AI session as well as a
 person: one line per thing, with who, where, and how long.

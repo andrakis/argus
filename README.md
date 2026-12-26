@@ -32,10 +32,14 @@ Ctrl+C behave as if run directly.
 argus run [--needs chrome-9222] [--remote-ok] [--heavy network] [--mem 3G] [--host H] [--no-slot] -- CMD...
 argus hold chrome-9222 --for 30m     # take a resource by hand; argus release ID
 argus status                         # machines, resources, running and waiting jobs
-argus cancel ID | move ID HOST | drain HOST | pause HOST | resume HOST
+argus cancel ID | move ID HOST [--force] | unpin ID | drain HOST | pause HOST | resume HOST
 argus login-link                     # a one-time link that logs a browser in (or set a password)
 argus reload                         # the coordinator reads its settings again
 ```
+
+A waiting job queued for one host (`--host H`) can be let go with `argus unpin ID`, so it runs
+wherever there is room, or sent to another with `argus move ID HOST --force`; its `argus run` keeps
+waiting and runs it where it is granted. A running job stays where it is.
 
 `argus help` has the options. How jobs are placed, and why, is in [docs/plan.md](docs/plan.md).
 

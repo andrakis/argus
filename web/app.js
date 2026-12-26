@@ -350,14 +350,21 @@ function waitingTable(s, wait) {
     h('tr', {}, ['#', 'job', 'waited', 'command / why', ''].map(t => h('th', {}, t))),
     wait.map(j => {
       const waited = (NOW - j.createdAt) / 1000;
-      // only where it may go: the main host, or others when it was queued with --remote-ok
-      const to = s.hosts.filter(x => x.name !== j.movedTo && (x.main || j.remoteOk) && (!j.onlyHost || x.name === j.onlyHost));
-      const sel = !to.length ? h('span', { class: 'sub', title: 'queued without --remote-ok, or for one host only' }, 'stays') : h('select', {
-        title: 'run it only on this host',
-        onchange: e => { const host = e.target.value; e.target.blur(); if (host) act('POST', `/api/jobs/${j.id}/move`, { host }); },
+      // only where it may go: the main host, or others when it was queued with --remote-ok.
+      // One queued for a host (--host) is pinned to the one chosen instead (move --force).
+      const pinned = j.onlyHost || j.movedTo;
+      const to = s.hosts.filter(x => x.name !== pinned && (x.main || j.remoteOk));
+      const sel = !to.length && !pinned ? h('span', { class: 'sub', title: 'queued without --remote-ok' }, 'stays') : h('select', {
+        title: 'run it only on this host, or let it go anywhere',
+        onchange: e => {
+          const host = e.target.value; e.target.blur();
+          if (host === '*') act('POST', `/api/jobs/${j.id}/unpin`);
+          else if (host) act('POST', `/api/jobs/${j.id}/move`, { host, force: !!j.onlyHost });
+        },
         onkeydown: e => { if (e.key === 'Escape') e.target.blur(); },
       },
-      h('option', { value: '' }, j.movedTo ? `on ${j.movedTo}` : 'move to…'),
+      h('option', { value: '' }, pinned ? `on ${pinned}` : 'move to…'),
+      pinned ? h('option', { value: '*' }, 'unpin (any host)') : null,
       to.map(x => h('option', { value: x.name }, `${x.name} (${x.busy != null ? x.busy.toFixed(1) : '?'}/${x.cpus || '?'} busy)`)));
       return h('tr', {},
         h('td', { class: 'hi' }, j.position ?? ''), h('td', { class: 't' }, j.id),

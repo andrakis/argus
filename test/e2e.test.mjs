@@ -313,6 +313,76 @@ test('a job queued without --remote-ok, or for one host, cannot be moved elsewhe
   }
 });
 
+const waitingIn = d => until(() => [...coord.jobs.values()].find(j => j.dir === d && j.state === 'waiting'), 8000, `a job waiting in ${d}`);
+
+test('unpin: a waiting job queued for one host goes elsewhere, and its submitter runs it there', async () => {
+  coord.setHostState('vm', 'drain', 'test');
+  try {
+    const d = dir('t60');
+    const run = cli(['run', '--dir', d, '--remote-ok', '--host', 'vm', '--', 'sh', '-c', 'echo ran here']);
+    const j = await waitingIn(d);
+    await until(() => /vm is drained/.test(j.reason || ''), 8000, 'it waits for vm');
+    assert.equal(j.onlyHost, 'vm');
+    const u = await cli(['unpin', j.id], { ARGUS_WHO: 'tester' });
+    assert.equal(u.code, 0, u.err);
+    assert.match(u.out, new RegExp(`${j.id} may run on any host`));
+    const r = await run;   // the same client, still waiting, runs it where it was granted
+    assert.equal(r.code, 0, r.err);
+    assert.match(r.out, /ran here/);
+    assert.ok(j.host && j.host !== 'vm', `it ran where there was room, not on the drained vm (${j.host})`);
+    assert.equal(j.onlyHost, null);
+    assert.ok(coord.events.some(e => e.kind === 'unpinned' && e.jobId === j.id && /unpinned by tester \(it had --host vm\)/.test(e.text)), 'who unpinned it is logged');
+    // and so it is kept: what the store keeps of it has no host of its own
+    const { jobRecord, recordToJob } = await import('../server/stores/base.mjs');
+    assert.equal(recordToJob(jobRecord(j)).onlyHost, null);
+  } finally {
+    coord.setHostState('vm', 'active', 'test');
+  }
+});
+
+test('move --force pins a waiting job queued for one host to another; without it, the move says how', async () => {
+  coord.setHostState('vm', 'drain', 'test');
+  try {
+    const d = dir('t61');
+    const run = cli(['run', '--dir', d, '--remote-ok', '--host', 'vm', '--', 'sh', '-c', 'echo moved here']);
+    const j = await waitingIn(d);
+    const no = await cli(['move', j.id, 'main']);
+    assert.notEqual(no.code, 0);
+    assert.match(no.err, /may only run on vm .*--force.*unpin/);
+    assert.equal(j.onlyHost, 'vm');
+    const yes = await cli(['move', j.id, 'main', '--force']);
+    assert.equal(yes.code, 0, yes.err);
+    const r = await run;
+    assert.equal(r.code, 0, r.err);
+    assert.match(r.out, /moved here/);
+    assert.equal(j.host, 'main');
+    assert.equal(j.onlyHost, 'main');
+    assert.ok(coord.events.some(e => e.kind === 'moved' && e.jobId === j.id && /pinned to main; it was pinned to vm/.test(e.text)));
+  } finally {
+    coord.setHostState('vm', 'active', 'test');
+  }
+});
+
+test('unpin and move refuse a job that runs, and unpin one that is not pinned', async () => {
+  const d = dir('t62');
+  const run = cli(['run', '--dir', d, '--host', 'main', '--', 'sleep', '2']);
+  const j = await until(() => [...coord.jobs.values()].find(x => x.dir === d && x.state === 'running'), 8000, 'it runs');
+  const u = await cli(['unpin', j.id]);
+  assert.notEqual(u.code, 0);
+  assert.match(u.err, /is running: only a waiting job can be unpinned/);
+  assert.throws(() => coord.move(j.id, 'main', 'test', { force: true }), /is running: only a waiting job can be moved/);
+  assert.equal(j.onlyHost, 'main');
+  assert.equal((await run).code, 0);
+  coord.setHostState('main', 'drain', 'test');
+  try {
+    const free = coord.createJob({ argv: ['true'], dir: dir('t63') }, 'test');
+    assert.throws(() => coord.unpin(free.id, 'test'), /is not pinned to a host/);
+    coord.cancel(free.id, 'test');
+  } finally {
+    coord.setHostState('main', 'active', 'test');
+  }
+});
+
 // a program that takes far more than its cap, with a detached one beside it
 const EATER = `require('child_process').spawn('sleep', ['47.5'], { detached: true, stdio: 'ignore' });
   setTimeout(() => { const a = []; for (let i = 0; i < 60; i++) a.push(Buffer.alloc(10 << 20, 1)); console.log('survived'); }, 300);`;

@@ -233,7 +233,8 @@ export function makeServer({ coord, store, auth = new Auth(store), publicUrl = n
   route('POST', '/api/jobs/:id/conflict', async (req, p) => { const b = await body(req); coord.conflict(p.id, b.why || '?', !!b.avoid); return view(p.id); });
   route('POST', '/api/jobs/:id/cancel', async (req, p, who) => { coord.cancel(p.id, (await body(req)).by || who.name); return view(p.id); });
   route('POST', '/api/jobs/:id/release', async (req, p, who) => { coord.release(p.id, (await body(req)).by || who.name); return { ok: true }; });
-  route('POST', '/api/jobs/:id/move', async (req, p, who) => { const b = await body(req); coord.move(p.id, b.host, b.by || who.name); return view(p.id); });
+  route('POST', '/api/jobs/:id/move', async (req, p, who) => { const b = await body(req); coord.move(p.id, b.host, b.by || who.name, { force: !!b.force }); return view(p.id); });
+  route('POST', '/api/jobs/:id/unpin', async (req, p, who) => { const b = await body(req); coord.unpin(p.id, b.by || who.name); return view(p.id); });
   route('POST', '/api/jobs/:id/event', async (req, p) => {
     const b = await body(req);
     const j = coord.get(p.id);

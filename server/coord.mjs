@@ -374,17 +374,43 @@ export class Coordinator {
     this.finish(j, 'done', { note: `released by ${by}` });
   }
 
-  move(id, host, by = 'someone') {
+  // A waiting job only: one that runs is where it is. Its client keeps waiting either
+  // way, and runs it wherever it is granted.
+  waitingJob(id, what) {
     const j = this.jobs.get(id);
-    if (!j || j.state !== 'waiting') throw new Error(`${id} is not waiting`);
+    if (!j || j.kind === 'hold') throw new Error(`no job ${id}`);
+    if (j.state !== 'waiting') throw new Error(`${id} is ${j.state}: only a waiting job can be ${what}`);
+    return j;
+  }
+
+  // move: send a waiting job to host. A job queued for one host (--host) goes
+  // elsewhere only with force, which pins it to the new one instead.
+  move(id, host, by = 'someone', { force = false } = {}) {
+    const j = this.waitingJob(id, 'moved');
     const h = this.hostConfig(host);
     if (!h) throw new Error(`no such host: ${host}`);
-    if (j.onlyHost && host !== j.onlyHost) throw new Error(`${id} may only run on ${j.onlyHost}`);
+    const repin = j.onlyHost && host !== j.onlyHost;
+    if (repin && !force) throw new Error(`${id} may only run on ${j.onlyHost} (it was queued with --host): argus move ${id} ${host} --force pins it to ${host}, argus unpin ${id} lets it go anywhere`);
     // a job queued without --remote-ok is not safe elsewhere (its client said so): no move overrides that
     if (!h.main && !j.remoteOk) throw new Error(`${id} may not leave the main host (it was queued without --remote-ok)`);
     if (!h.main && !h.shares.some(s => j.dir === s || j.dir.startsWith(s + '/'))) throw new Error(`${host} does not share ${j.dir}`);
+    const was = j.onlyHost;
+    if (repin) j.onlyHost = host;
     j.movedTo = host;
-    this.event({ kind: 'moved', jobId: id, host, text: `${id} moved to ${host} by ${by}` });
+    this.event({ kind: 'moved', jobId: id, host, text: `${id} moved to ${host} by ${by}${repin ? ` (pinned to ${host}; it was pinned to ${was})` : ''}` });
+    this.touch(j);
+    this.schedule();
+  }
+
+  // unpin: a waiting job's host of its own (--host, or a move) let go: it goes where
+  // there is room. What its resources bind it to stays (a browser on one host, say).
+  unpin(id, by = 'someone') {
+    const j = this.waitingJob(id, 'unpinned');
+    const was = [j.onlyHost && `--host ${j.onlyHost}`, j.movedTo && j.movedTo !== j.onlyHost && `moved to ${j.movedTo}`].filter(Boolean);
+    if (!was.length) throw new Error(`${id} is not pinned to a host`);
+    j.onlyHost = null;
+    j.movedTo = null;
+    this.event({ kind: 'unpinned', jobId: id, text: `${id} unpinned by ${by} (it had ${was.join(' and ')})` });
     this.touch(j);
     this.schedule();
   }
