@@ -1,0 +1,44 @@
+# Known vulnerabilities in the production dependencies, and the tests, on every push
+# and pull request and once a week (new advisories come out for old versions).
+# The audit is .github/node-audit-check.mjs: `pnpm audit --prod --audit-level=high`,
+# less what .audit-allow.json allows (each entry with a reason and an expiry date).
+name: audit
+
+on:
+  push:
+  pull_request:
+  schedule:
+    - cron: '23 4 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: package.json    # its "engines"
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: node .github/node-audit-check.mjs --in-place
+
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: package.json
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm test                       # no database server needed: PGlite, SQLite and a JSON file

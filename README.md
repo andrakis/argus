@@ -196,6 +196,21 @@ ARGUS_TEST_MYSQL=mysql://root:pw@127.0.0.1:3306 ARGUS_TEST_REDIS=redis://127.0.0
 node tools/demo.mjs   # the page with made-up machines and jobs, at http://127.0.0.1:3041/
 ```
 
+Known vulnerabilities in the production dependencies are checked on every push and pull request
+and once a week ([.github/workflows/audit.yml](.github/workflows/audit.yml)), and can be before a
+push too: `node .github/node-audit-check.mjs` makes a frozen install of the lockfile in a temporary
+folder (your `node_modules` is left alone, and no install scripts run), then runs `pnpm audit --prod`,
+and fails on anything rated high or worse, naming the package, the advisory and the version that
+fixes it (`--install-hook` makes it this clone's pre-push hook). An advisory judged harmless here
+goes in `.audit-allow.json`, with why and until when:
+
+```json
+[{ "id": "GHSA-xxxx-xxxx-xxxx", "reason": "only reached from a test helper", "expires": "2027-03-31" }]
+```
+
+After its expiry date it fails again, so it is looked at again. Dependabot proposes updates weekly
+([.github/dependabot.yml](.github/dependabot.yml)).
+
 ## License
 
 GNU Affero General Public License, version 3 or (at your option) any later
