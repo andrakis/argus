@@ -10,7 +10,9 @@ const MIGRATIONS = path.join(path.dirname(fileURLToPath(import.meta.url)), '..',
 
 // url: postgres://... , or null for the PG* environment (PGHOST, PGDATABASE, ...)
 export async function openPostgres(url) {
-  const pg = (await import('pg')).default;
+  const pg = (await import('pg').catch(() => {
+    throw new Error('the Postgres store needs the pg package: pnpm install (or npm install pg) in Argus\'s folder');
+  })).default;
   const pool = new pg.Pool(url ? { connectionString: url, max: 4 } : { max: 4 });
   pool.on('error', e => console.error('argusd: database:', e.message));
   return new PgStore(pool, url ? url.replace(/\/\/[^@/]*@/, '//…@') : 'postgres (PG* settings)');

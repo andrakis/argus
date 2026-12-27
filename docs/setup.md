@@ -49,8 +49,12 @@ not change what runs.
    `argusd admin store` says which one is in use. Besides jobs and events, the store keeps each
    host's state (drained, paused) and its memory as it last reported it (refreshed every 10 minutes
    while it reports), so a restarted coordinator knows how big a silent host is; with several
-   coordinator copies on one database, they share it. The MySQL and Redis drivers (`mysql2`, `redis`)
-   are optional packages that `pnpm install` brings; the other stores need nothing. The page's
+   coordinator copies on one database, they share it. The drivers for Postgres, MySQL and Redis
+   (`pg`, `mysql2`, `redis`) are optional packages, and `pnpm install` brings all three. To leave
+   them out, `pnpm install --no-optional` (or `npm install --omit=optional`), then add only the one
+   your store needs: `npm install --no-save pg` (or `mysql2`, or `redis`). SQLite and the JSON file
+   need nothing. `deploy/install.sh --server` installs what the checkout's package.json lists,
+   optional drivers included. The page's
    password goes in this file too (see [The page](#the-page)).
 
 2. `~/.config/argus/config.json`, from [config.example.json](../config.example.json):

@@ -2,7 +2,8 @@
 # deploy/install.sh [--server] [--agent] -- install this checkout into ~/opt/argus
 # (a copy, so editing the checkout does not change what runs), and the systemd
 # user units asked for. Run it from the checkout, on the machine it is for.
-#   --server   argusd too (needs `pnpm install --prod` or `npm ci --omit=dev`: the pg driver)
+#   --server   argusd too, with its optional database drivers (pg, mysql2, redis: only a
+#              postgres:, mysql: or redis: store uses one; SQLite, the default, is Node's own)
 #   --agent    the agent's unit
 # The settings (~/.config/argus/) are left alone: see docs/setup.md.
 set -e

@@ -15,14 +15,12 @@
     "start": "node server/main.mjs",
     "test": "node --test --test-concurrency=1 test/*.test.mjs"
   },
-  "dependencies": {
-    "pg": "^8.13.0"
-  },
   "devDependencies": {
     "@electric-sql/pglite": "^0.3.0"
   },
   "optionalDependencies": {
     "mysql2": "^3.26.4",
+    "pg": "^8.13.0",
     "redis": "^6.4.0"
   }
 }

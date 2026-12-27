@@ -112,9 +112,14 @@ there are. A small example (the names are made up; every field is in
 |---|---|---|
 | SQLite (the default) | `sqlite:~/.local/state/argus/argus.db` | nothing: Node's own SQLite |
 | A JSON text file | `json:~/.local/state/argus/argus.jsonl` | nothing; for small setups |
-| Postgres | `postgres://user@host/argus`, or `postgres:` with `PGHOST`, `PGDATABASE`, ... | a server |
+| Postgres | `postgres://user@host/argus`, or `postgres:` with `PGHOST`, `PGDATABASE`, ... | a server; the `pg` package |
 | MySQL or MariaDB | `mysql://user:pw@host/argus` (MySQL 8 over TCP: add `?ssl=true` or `?allowPublicKeyRetrieval=true`) | a server; the `mysql2` package |
 | Redis or Valkey | `redis://host:6379/0` (`rediss://` for TLS, `?prefix=argus:`) | a server set to save to disk; the `redis` package |
+
+The drivers for Postgres, MySQL and Redis (`pg`, `mysql2`, `redis`) are optional packages, and
+`pnpm install` brings all three. To leave them out, `pnpm install --no-optional` (or `npm install
+--omit=optional`), then add only the one your store needs: `npm install --no-save pg` (or `mysql2`,
+or `redis`). SQLite and the JSON file need nothing.
 
 The same file holds the page's password, as a hash from `argusd admin hash-password`:
 
