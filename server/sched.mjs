@@ -178,13 +178,7 @@ export function place({ hosts, resources, jobs, busyFolders = [], now = null }) 
       reasons.set(j.id, `waiting for ${[...new Set(emptying)].join(', ')} to finish its jobs (kept quiet while ${needs.join(', ')} is in use)`);
       continue;
     }
-    let bound = null;
-    for (const n of needs) {
-      const r = R.get(n);
-      if (!r.host) continue;
-      if (bound && bound !== r.host) { bound = '!'; break; }
-      bound = r.host;
-    }
+    const bound = boundHost(j, R);
     if (bound === '!') { reasons.set(j.id, 'its resources are on different hosts'); continue; }
     const targets = [j.movedTo, j.onlyHost, bound].filter(Boolean);
     if (new Set(targets).size > 1) { reasons.set(j.id, `it may only run on ${[...new Set(targets)].join(' and ')}`); continue; }
@@ -199,14 +193,8 @@ export function place({ hosts, resources, jobs, busyFolders = [], now = null }) 
       if (h.starting) { why.push(`${h.name} has not reported since Argus started`); continue; }
       if (now != null && j.avoid?.[h.name] > now && !target) { why.push(`${h.name} could not take it lately (no copy there)`); continue; }
       if (!h.main) {
-        // queued without --remote-ok: never elsewhere, not even when moved there
-        if (!j.remoteOk) { if (target) why.push(`it may not leave the main host`); continue; }
-        if (h.projects && !h.projects.includes(j.project)) { if (target) why.push(`${h.name} takes only ${h.projects.join(', ')}`); continue; }
-        if (h.tags && !(j.tags || []).some(t => h.tags.includes(t))) { if (target) why.push(`${h.name} takes only jobs tagged ${h.tags.join(' or ')}`); continue; }
-        if (h.copy) {
-          // a copy worker gets a repository's tracked files: the job must be in one, under its shares
-          if (!j.gitTop || !under(j.gitTop, h.shares)) { if (target) why.push(`${h.name} takes only jobs in a git repository under ${(h.shares || []).join(', ')}`); continue; }
-        } else if (!under(j.dir, h.shares)) { if (target) why.push(`${h.name} does not share ${j.dir}`); continue; }
+        const no = workerNever(h, j);
+        if (no) { if (target) why.push(no); continue; }
         if (!h.fresh) { why.push(`${h.name} is not reporting`); continue; }
         if (h.mountsOk === false) { why.push(`${h.name} has lost its shared folders`); continue; }
         // one that is known to need more than its cap there would only be stopped at it
@@ -273,6 +261,82 @@ export function place({ hosts, resources, jobs, busyFolders = [], now = null }) 
   return { grants, reasons, stop, quiet };
 }
 
+// ---- what can never be ----
+// place() says why a job waits; these say when waiting is no use: the settings as
+// they are (and a host's memory, once it has reported it) rule it out for good. A
+// drained, paused, full or silent host only makes it wait. place() uses the same
+// checks, so the two agree.
+
+export const MAY_NOT_LEAVE = 'it may not leave the main host';
+
+// why a worker (not the main host) can never take job j, or null
+export function workerNever(h, j) {
+  // queued without --remote-ok: never elsewhere, not even when moved there
+  if (!j.remoteOk) return MAY_NOT_LEAVE;
+  if (h.projects && !h.projects.includes(j.project)) return `${h.name} takes only ${h.projects.join(', ')}`;
+  if (h.tags && !(j.tags || []).some(t => h.tags.includes(t))) return `${h.name} takes only jobs tagged ${h.tags.join(' or ')}`;
+  if (h.copy) {
+    // a copy worker gets a repository's tracked files: the job must be in one, under its shares
+    if (!j.gitTop || !under(j.gitTop, h.shares)) return `${h.name} takes only jobs in a git repository under ${(h.shares || []).join(', ')}`;
+  } else if (!j.dir || !under(j.dir, h.shares)) return `${h.name} does not share ${j.dir}`;
+  return null;
+}
+
+// a job whose memory cap is more than the host has, less what it holds back
+// (total: the host's memory, or null when it has not said)
+export function tooSmall(h, j, total = h.memTotal) {
+  const cap = j.kind === 'hold' ? 0 : j.mem ?? h.mem ?? 0;
+  if (!cap || total == null) return null;
+  return cap > total - (h.memReserve || 0) ? `${h.name} is too small for its ${sizeText(cap)} of memory` : null;
+}
+
+// why host h can never take job j, or null (h.memTotal: its memory as last reported, if ever)
+export function hostNever(h, j) {
+  return (!h.main && workerNever(h, j)) || tooSmall(h, j);
+}
+
+// the host its resources tie it to: a name, '!' for two different ones, or null
+function boundHost(j, R) {
+  let bound = null;
+  for (const n of j.needs || []) {
+    const r = R.get(n);
+    if (!r?.host) continue;
+    if (bound && bound !== r.host) return '!';
+    bound = r.host;
+  }
+  return bound;
+}
+
+// Why job j can never run, with these hosts and resources, or null when some host
+// could take it some day. hosts: { name, main, shares, copy, projects, tags, mem,
+// memReserve, memTotal }; resources: { name, host }.
+export function cannotEver({ hosts, resources }, j) {
+  if (j.kind === 'hold') return null;
+  const R = new Map(resources.map(r => [r.name, r]));
+  const unknown = (j.needs || []).filter(n => !R.has(n));
+  if (unknown.length) return `no such resource: ${unknown.join(', ')}`;
+  const bound = boundHost(j, R);
+  if (bound === '!') return 'its resources are on different hosts';
+  const targets = [...new Set([j.movedTo, j.onlyHost, bound].filter(Boolean))];
+  if (targets.length > 1) return `it may only run on ${targets.join(' and ')}`;
+  const pool = targets.length ? hosts.filter(h => h.name === targets[0]) : hosts;
+  if (!pool.length) return targets.length ? `no such host: ${targets[0]}` : 'there are no hosts';
+  const no = pool.map(h => hostNever(h, j));
+  if (no.some(x => !x)) return null;
+  if (no.length === 1) return no[0];
+  const said = [...new Set(no.filter(x => x !== MAY_NOT_LEAVE))];
+  return `no host can ever run it: ${said.join('; ')}${said.length < no.length ? `; and ${MAY_NOT_LEAVE} (it was queued without --remote-ok)` : ''}`;
+}
+
+// The hosts a waiting job could use if it were not pinned (--host, a move): those
+// its resources do not rule out, and that could take it some day.
+export function couldUse({ hosts, resources }, j) {
+  const R = new Map(resources.map(r => [r.name, r]));
+  const bound = boundHost(j, R);
+  if (bound === '!') return [];
+  return hosts.filter(h => (!bound || h.name === bound) && !hostNever(h, j));
+}
+
 // What to keep free for a job: a quarter more than its last good runs used, or,
 // when it has none, its whole cap. (The cap holds either way.)
 export function expects(cap, usual) {
@@ -310,7 +374,8 @@ export function memRoom(h, j) {
   const cap = j.kind === 'hold' ? 0 : j.mem ?? h.mem ?? 0;
   if (!cap || h.memAvail == null) return null;
   const reserve = h.memReserve || 0;
-  if (h.memTotal != null && cap > h.memTotal - reserve) return `${h.name} is too small for its ${sizeText(cap)} of memory`;
+  const small = tooSmall(h, j);
+  if (small) return small;
   // one never run before starts with room for half its cap (a cap is a limit, not a
   // measure: few come near it); once running it is kept all of a cap it asked for until
   // it has shown what it uses (grows), so the next ones still count it in full

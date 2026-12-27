@@ -143,6 +143,18 @@ quiet by design is let be; before that is known, its usual time; with no history
 warning clears when progress comes again. A job waiting on jobs of its own (a test suite) is not
 judged, nor one run with `--no-hang-warn`. The thresholds are `hangs` in the settings (docs/setup.md).
 
+The same switch warns of a **long wait**: a waiting job whose reason has stayed the same (figures in
+it aside) for `hangs.longWait` (30 minutes) while a host it could use, ignoring its pin, is idle. One
+waiting for a folder or resource another Argus job holds is let be. It is a warning only.
+
+What can never run is not queued. `sched.mjs` has `cannotEver()`, built from the same checks
+`place()` makes: a worker that does not share (or copy) the folder, one the job may not go to (no
+`--remote-ok`, projects, tags), resources missing or tied to another host, a cap above a host's
+memory less its reserve (as the host last reported it; one never heard from is not judged on
+memory). A job pinned to such a host, or one no host could take, is refused when it is queued
+(`argus run` exits 2), and one already waiting when new settings or a host's report rule it out ends
+as cancelled by Argus, its note "refused: ...". Drained, paused, full or silent hosts are waits.
+
 Time limits and stall reports carry over from `c4-lock`: a job running past `--report` (default
 2 h) gets a report (its processes, their CPU over a minute, its files open for writing and their
 last lines); past `--limit` (default 4 h; 0 for none) it is stopped.

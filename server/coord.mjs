@@ -1,7 +1,7 @@
 // The coordinator's state and rules: jobs, hosts, resources, leases. No HTTP here
 // (app.mjs), no SQL here (store.mjs), and no placing (sched.mjs).
 import os from 'node:os';
-import { place, memKept } from './sched.mjs';
+import { place, memKept, cannotEver, couldUse } from './sched.mjs';
 import { expandHome, fillPattern, age, parseSize } from '../lib/util.mjs';
 import { fileLocks, lockHolders } from '../lib/procs.mjs';
 import { keyOf, keyFor } from './jobkey.mjs';
@@ -109,6 +109,7 @@ function hangConfig(x = {}) {
     overdue: Number(x.overdue ?? HANG_DEFAULTS.overdue), cpuIdle: Number(x.cpuIdle ?? HANG_DEFAULTS.cpuIdle),
     minQuiet: ms(x.minQuiet, HANG_DEFAULTS.minQuiet), maxQuiet: ms(x.maxQuiet, HANG_DEFAULTS.maxQuiet),
     noHistory: ms(x.noHistory, HANG_DEFAULTS.noHistory), pastDue: ms(x.pastDue, HANG_DEFAULTS.pastDue),
+    longWait: ms(x.longWait, HANG_DEFAULTS.longWait),
   };
 }
 function parseDurationMs(v) {
@@ -182,6 +183,7 @@ export class Coordinator {
     const say = (what, x) => ['added', 'removed', 'changed'].filter(k => x[k].length).map(k => `${what} ${k} ${x[k].join(', ')}`);
     const parts = [...say('hosts', d.hosts), ...say('resources', d.resources)];
     this.event({ kind: 'config', text: `settings reloaded by ${by}${parts.length ? `: ${parts.join('; ')}` : ' (no change to hosts or resources)'}` });
+    this.endImpossible();
     this.schedule();
     return d;
   }
@@ -214,7 +216,7 @@ export class Coordinator {
       throw new Error(`a job is started on ${this.hostname}, where the coordinator runs (this is ${spec.client.host}): ssh there and run argus`);
     }
     const t = this.now();
-    const seq = ++this.seq;
+    const seq = this.seq + 1;
     const j = {
       id: `j${seq}`, seq, kind,
       project: spec.project || null, label: spec.label || null, dir: spec.dir || null,
@@ -242,7 +244,14 @@ export class Coordinator {
     // a client whose job was let go while it could not reach us (a long outage)
     // brings it back as it is: running there, on that slot
     const r = spec.resume;
-    if (r && kind === 'run' && r.host && this.hostConfig(r.host)) {
+    const resuming = r && kind === 'run' && r.host && this.hostConfig(r.host);
+    // one that no host can ever take is refused here, rather than wait for ever
+    if (!resuming) {
+      const no = cannotEver(this.fitInput(), j);
+      if (no) throw new Error(`refused: this job can never run${j.onlyHost ? ` on ${j.onlyHost}` : ''}: ${no}. Nothing was queued`);
+    }
+    this.seq = seq;
+    if (resuming) {
       Object.assign(j, { state: 'running', host: r.host, slotIndex: r.slotIndex ?? null, grantedAt: t, startedAt: r.startedAt || t,
         pid: r.pid || null, sid: r.sid || null, pstart: r.pstart || null });
       this.jobs.set(j.id, j);
@@ -251,6 +260,7 @@ export class Coordinator {
       return j;
     }
     Object.assign(j, pastOf(this.recentRuns(j)));    // what is known at once; the store's record follows
+    j.reasonSince = t;
     this.jobs.set(j.id, j);
     this.touch(j);
     this.event({ kind: 'queued', jobId: j.id, text: `${j.id} queued by ${who}: ${describe(j)}` });
@@ -288,7 +298,7 @@ export class Coordinator {
       ssh: h && !h.main ? h.ssh : null, runner: h && !h.main ? h.runner : null, nice: h ? h.nice : null, slow: h ? h.slow || [] : [],
       cap: j.cap || null, swap: h ? h.swap : 0, used: j.state === 'running' ? j.used ?? null : null, peakMem: j.peakMem || null, oom: j.oom || null,
       cpuSec: j.cpuSec ?? null, usualMem: j.usualMem ?? null, usualCores: j.usualCores ?? null,
-      suspect: this.suspectView(j),
+      suspect: this.suspectView(j), waitWarn: this.waitView(j), refused: j.refused || null,
       copy: h && h.copy && j.gitTop ? copyPaths(h, j) : null, mirror: mirrorOf(h, j), gitTop: j.gitTop || null,
       // (a slot lent by a job waiting on its own has no file in the list: the first one's name, .N)
       slotLock: h && j.slotIndex != null ? h.slotLocks[j.slotIndex] || (h.slotLocks.length ? `${h.slotLocks[0]}.${j.slotIndex}` : null) : null,
@@ -373,6 +383,75 @@ export class Coordinator {
     }
   }
 
+  // ---- what can never run (sched.mjs cannotEver) ----
+  // the hosts and resources as the settings have them, with each host's memory as it
+  // last reported it (memory does not come and go; a host never heard from is not judged on it)
+  fitInput() {
+    return {
+      hosts: this.config.hosts.map(hc => ({
+        name: hc.name, main: hc.main, shares: hc.shares, copy: !!hc.copy, projects: hc.projects, tags: hc.tags,
+        mem: hc.mem, memReserve: hc.memReserve, memTotal: this.hosts.get(hc.name)?.report?.mem?.total ?? null,
+      })),
+      resources: this.config.resources.map(r => ({ name: r.name, host: r.host || null })),
+    };
+  }
+
+  // a waiting job that new settings (or a host's memory, once known) rule out for good
+  // ends, with the reason: its client exits with status 2. (It ends as cancelled, by
+  // Argus, which older clients know to stop at.)
+  endImpossible() {
+    let input = null;
+    for (const j of [...this.jobs.values()]) {
+      if (j.state !== 'waiting' || j.kind === 'hold') continue;
+      const no = cannotEver(input ||= this.fitInput(), j);
+      if (!no) continue;
+      const pin = j.movedTo || j.onlyHost;
+      j.refused = no; j.cancel = true; j.cancelledBy = 'Argus';
+      this.event({ kind: 'refused', jobId: j.id, host: pin || undefined, text: `${j.id} can never run${pin ? ` on ${pin}` : ''}, so it is ended: ${no}` });
+      this.finish(j, 'cancelled', { rc: 2, note: `refused: ${no}` });
+    }
+  }
+
+  // ---- long waits: a warning, under hangWarnings ----
+  waitView(j) {
+    if (!j.waitWarn || j.state !== 'waiting' || !this.config.hangWarnings) return null;
+    return { ...j.waitWarn, text: this.waitText(j, j.waitWarn.idle, this.now()) };
+  }
+
+  waitText(j, could, t) {
+    const pin = j.movedTo || j.onlyHost;
+    const hint = pin && !could.includes(pin) ? `; argus unpin ${j.id} lets it go anywhere, argus move ${j.id} ${could[0]} --force sends it there` : '';
+    return `waited ${age((t - j.createdAt) / 1000)} (${age((t - j.reasonSince) / 1000)} for the same reason) while ${could.join(', ')} ${could.length > 1 ? 'are' : 'is'} idle: ${j.reason || 'its turn'}${hint}`;
+  }
+
+  // A waiting job that has waited longWait with the same reason, while a host it
+  // could use (were it not pinned) is idle, is warned of; nothing is done to it.
+  // One waiting for its folder or a resource that another Argus job has is let be:
+  // that job ends some day. Hosts are idle when they are active, reporting, run no
+  // Argus job and have less than a processor busy.
+  checkWaits(t) {
+    const on = this.config.hangWarnings, after = this.config.hangs.longWait;
+    const live = [...this.jobs.values()].filter(x => x.state === 'granted' || x.state === 'running');
+    const hosts = this.lastHosts || [];
+    const idle = new Set(hosts.filter(h => h.fresh && h.state === 'active' && !(h.busy >= 1)
+      && !live.some(x => x.host === h.name && x.slot)).map(h => h.name));
+    let input = null;
+    for (const j of this.jobs.values()) {
+      if (j.state !== 'waiting' || j.kind === 'hold') continue;
+      let could = [];
+      if (on && j.hangWarn !== false && j.reasonSince != null && t - j.reasonSince >= after && idle.size
+        && !(j.folderLock && live.some(x => x.folderLock && x.dir === j.dir)) && !(j.folderLock && this.busyFolders.includes(j.dir))
+        && !(j.needs || []).some(n => live.some(x => x.needs.includes(n)))) {
+        could = couldUse(input ||= this.fitInput(), j).map(h => h.name).filter(n => idle.has(n));
+      }
+      if (!could.length) { if (j.waitWarn) { j.waitWarn = null; this.touch(j); } continue; }
+      if (j.waitWarn && j.waitWarn.idle.join() === could.join()) continue;
+      if (!j.waitWarn) this.event({ kind: 'longwait', jobId: j.id, text: `${j.id} has ${this.waitText(j, could, t)} (a warning: nothing is done to it)` });
+      j.waitWarn = { since: j.waitWarn?.since ?? t, idle: could };
+      this.touch(j);
+    }
+  }
+
   // the job could not take its slot (an old lock file was held): wait again, and
   // leave that slot alone for a while
   // (its client says so after it has reported the start, since the lock files
@@ -386,7 +465,7 @@ export class Coordinator {
     if (avoid) (j.avoid ||= {})[j.host] = this.now() + AVOID_MS;
     else if (h && j.slotIndex != null) h.blocked.set(j.slotIndex, this.now() + 15000);
     this.event({ kind: 'conflict', jobId: id, host: j.host, text: `${id} could not take ${j.host} slot ${j.slotIndex} or its folder: ${why}` });
-    Object.assign(j, { state: 'waiting', host: null, slotIndex: null, grantedAt: null, startedAt: null, pid: null, sid: null, pstart: null, stop: false, cap: null, used: null, pin: null });
+    Object.assign(j, { state: 'waiting', host: null, slotIndex: null, grantedAt: null, startedAt: null, pid: null, sid: null, pstart: null, stop: false, cap: null, used: null, pin: null, reasonKey: null, reasonSince: this.now(), waitWarn: null });
     this.touch(j);
     this.schedule();
   }
@@ -394,7 +473,7 @@ export class Coordinator {
   finish(j, state, { rc = null, note = null } = {}) {
     if (!this.jobs.has(j.id)) return;
     if (j.watch && j.state === 'running') j.maxQuiet = longestQuiet(j.watch, this.now());
-    Object.assign(j, { state, rc, note: note || j.note, endedAt: this.now(), cancel: false, suspectSince: null });
+    Object.assign(j, { state, rc, note: note || j.note, endedAt: this.now(), cancel: false, suspectSince: null, waitWarn: null });
     this.jobs.delete(j.id);
     this.recent.unshift(j);
     if (this.recent.length > 200) this.recent.length = 200;
@@ -453,7 +532,8 @@ export class Coordinator {
     if (repin && !force) throw new Error(`${id} may only run on ${j.onlyHost} (it was queued with --host): argus move ${id} ${host} --force pins it to ${host}, argus unpin ${id} lets it go anywhere`);
     // a job queued without --remote-ok is not safe elsewhere (its client said so): no move overrides that
     if (!h.main && !j.remoteOk) throw new Error(`${id} may not leave the main host (it was queued without --remote-ok)`);
-    if (!h.main && !h.shares.some(s => j.dir === s || j.dir.startsWith(s + '/'))) throw new Error(`${host} does not share ${j.dir}`);
+    const no = cannotEver(this.fitInput(), { ...j, onlyHost: repin ? host : j.onlyHost, movedTo: host });
+    if (no) throw new Error(`${id} can never run on ${host}: ${no}`);
     const was = j.onlyHost;
     if (repin) j.onlyHost = host;
     j.movedTo = host;
@@ -575,7 +655,9 @@ export class Coordinator {
       this.finish(j, 'lost', { note: 'client lost' });
     }
     for (const h of this.hosts.values()) for (const [k, until] of h.blocked) if (until < t) h.blocked.delete(k);
+    this.endImpossible();
     this.checkHangs(t);
+    this.checkWaits(t);
     this.computeExternal();
     if (t - this.lastSample >= 60000) { this.lastSample = t; this.sample(); }
     this.schedule();
@@ -638,6 +720,7 @@ export class Coordinator {
       return { ...r, external: (this.external.get(r.name) || []).length, down: a && !a.up ? a.why : null };
     });
     const jobs = [...this.jobs.values()].sort((a, b) => a.seq - b.seq);
+    this.lastHosts = hosts;
     return { hosts, resources, jobs, busyFolders: this.busyFolders, now: t };
   }
 
@@ -652,7 +735,7 @@ export class Coordinator {
         for (const g of out.grants) {
           const j = this.jobs.get(g.id);
           const t = this.now();
-          Object.assign(j, { host: g.host, slotIndex: g.slotIndex, grantedAt: t, reason: null });
+          Object.assign(j, { host: g.host, slotIndex: g.slotIndex, grantedAt: t, reason: null, reasonKey: null, waitWarn: null });
           j.cap = j.kind === 'hold' ? null : j.mem ?? this.hostConfig(g.host).mem;
           // the processors it counts for there (asked, or as many as its last runs kept busy), and which
           j.cores = j.slot ? g.cores ?? j.cores ?? this.hostConfig(g.host).cores : 0;
@@ -664,7 +747,11 @@ export class Coordinator {
         }
         for (const [id, why] of out.reasons) {
           const j = this.jobs.get(id);
-          if (j && j.reason !== why) { j.reason = why; this.touch(j); }
+          if (!j) continue;
+          // the same reason with other figures in it (memory free, a load) is the same reason
+          const key = why.replace(/\d+(\.\d+)?/g, '#');
+          if (j.reasonKey !== key) { j.reasonKey = key; j.reasonSince = this.now(); }
+          if (j.reason !== why) { j.reason = why; this.touch(j); }
         }
         for (const j of this.jobs.values()) {
           if (j.state !== 'running' || j.kind === 'hold') continue;

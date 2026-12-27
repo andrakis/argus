@@ -250,14 +250,19 @@ test('a resource has one holder at a time; a hold lasts until released', async (
 });
 
 test('a client that goes away loses its claims', async () => {
-  const res = await fetch(`${url}/api/jobs`, {
-    method: 'POST', headers: { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' },
-    body: JSON.stringify({ argv: ['true'], dir: '/nowhere', onlyHost: 'vm', remoteOk: true }),
-  });
-  const j = await res.json();
-  assert.equal(j.state, 'waiting');
-  await until(() => ended(j.id), 6000, 'the lease to run out');
-  assert.equal(ended(j.id).state, 'lost');
+  coord.setHostState('vm', 'drain', 'test');   // (so that it waits)
+  try {
+    const res = await fetch(`${url}/api/jobs`, {
+      method: 'POST', headers: { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ argv: ['true'], dir: dir('t6'), onlyHost: 'vm', remoteOk: true }),
+    });
+    const j = await res.json();
+    assert.equal(j.state, 'waiting');
+    await until(() => ended(j.id), 6000, 'the lease to run out');
+    assert.equal(ended(j.id).state, 'lost');
+  } finally {
+    coord.setHostState('vm', 'active', 'test');
+  }
 });
 
 test('pause stops a running job, and resume continues it', async () => {
@@ -770,12 +775,10 @@ test('memory a worker\'s own host took back counts as free, where the settings s
   coord.report('mirror', { cpus: 4, busy: 0, mountsOk: true }); coord.report('vm', { cpus: 4, busy: 0, mountsOk: true });
 });
 
-test('a job outside a git repository never goes to a copy worker', async () => {
-  const p = cli(['run', '--host', 'far', '--remote-ok', '--dir', dir('plain'), '--', 'true']);
-  const j = await until(() => liveJob(x => x.onlyHost === 'far' && /git repository/.test(x.reason || '')), 8000, 'the reason');
-  assert.match(j.reason, /far takes only jobs in a git repository/);
-  coord.cancel(j.id, 'test');
-  await p;
+test('a job outside a git repository never goes to a copy worker (one sent there by name is refused)', async () => {
+  const r = await cli(['run', '--host', 'far', '--remote-ok', '--dir', dir('plain'), '--', 'true']);
+  assert.equal(r.code, 2, r.err);
+  assert.match(r.err, /refused: this job can never run on far: far takes only jobs in a git repository/);
 });
 
 test('a reload adds and removes hosts and resources at once, and keeps the old settings when the new are bad', async () => {
@@ -800,4 +803,92 @@ test('argus reload asks the coordinator to read its settings again', async () =>
   const r = await cli(['reload']);
   assert.equal(r.code, 0, r.err);
   assert.match(r.out, /^settings reloaded \(no change to hosts or resources\)$/m);
+});
+
+test('refused at once: a job pinned to a host that can never take it is not queued, and its client exits 2 with why', async () => {
+  const before = coord.seq;
+  const away = path.join(TMP, 't66-not-shared');
+  fs.mkdirSync(away, { recursive: true });
+  const r = await cli(['run', '--dir', away, '--remote-ok', '--host', 'vm', '--', 'true']);
+  assert.equal(r.code, 2, r.err);
+  assert.match(r.err, new RegExp(`refused: this job can never run on vm: vm does not share ${away}\\. Nothing was queued`));
+  assert.equal(coord.seq, before, 'no job number was used');
+  assert.ok(![...coord.jobs.values()].some(j => j.dir === away));
+  // memory: more than the host has, less what it holds back (once it has said how much it has)
+  coord.report('vm', { cpus: 4, busy: 0, mountsOk: true, mem: { total: 4 * 2 ** 30, available: 3 * 2 ** 30 } });
+  assert.throws(() => coord.createJob({ argv: ['true'], dir: dir('t66'), remoteOk: true, onlyHost: 'vm', mem: '6G' }, 'test'),
+    /refused: this job can never run on vm: vm is too small for its 6 GB of memory/);
+  // a drained host is only a wait
+  coord.setHostState('vm', 'drain', 'test');
+  try {
+    const j = coord.createJob({ argv: ['true'], dir: dir('t66'), remoteOk: true, onlyHost: 'vm', mem: '1G' }, 'test');
+    assert.equal(j.state, 'waiting');
+    coord.cancel(j.id, 'test');
+  } finally {
+    coord.setHostState('vm', 'active', 'test');
+  }
+  // and unpinned, one no host at all could take
+  const n = await cli(['run', '--dir', away, '--needs', 'nothing-such', '--', 'true']);
+  assert.equal(n.code, 2);
+  assert.match(n.err, /no such resource: nothing-such/);
+});
+
+test('a waiting job that new settings rule out ends with the reason, and its client exits 2', async () => {
+  coord.setHostState('vm', 'drain', 'test');
+  try {
+    const d = dir('t67');
+    const run = cli(['run', '--dir', d, '--remote-ok', '--host', 'vm', '--', 'true']);
+    const j = await waitingIn(d);
+    await until(() => /vm is drained/.test(j.reason || ''), 8000, 'it waits for vm');
+    const base = config();
+    coord.setConfig({ ...base, hosts: base.hosts.map(h => (h.name === 'vm' ? { ...h, shares: [path.join(TMP, 'elsewhere')] } : h)) }, 'test');
+    const r = await run;
+    assert.equal(r.code, 2, r.err);
+    assert.match(r.err, new RegExp(`${j.id} refused while waiting: it can never run on vm: vm does not share ${d}`));
+    const e = ended(j.id);
+    assert.equal(e.state, 'cancelled');
+    assert.equal(e.note, `refused: vm does not share ${d}`);
+    assert.ok(coord.events.some(x => x.kind === 'refused' && x.jobId === j.id && /can never run on vm, so it is ended/.test(x.text)));
+    const recent = await cli(['recent']);
+    assert.match(recent.out, new RegExp(`${j.id} +cancelled +2 [^\\n]*\\n +refused: vm does not share`));
+  } finally {
+    coord.setConfig(config(), 'test');
+    coord.setHostState('vm', 'active', 'test');
+  }
+});
+
+test('long wait: a job waiting with an idle host it could use is warned of (status, events, its client), never cancelled', async () => {
+  const saved = coord.config.hangs;
+  coord.setHostState('vm', 'drain', 'test');
+  try {
+    // off: no warning, however long
+    coord.config.hangs = { ...saved, longWait: 300 };
+    const quiet = coord.createJob({ argv: ['true'], dir: dir('t68-off'), remoteOk: true, onlyHost: 'vm' }, 'test');
+    await sleep(800);
+    assert.equal(quiet.waitWarn ?? null, null);
+    assert.equal(coord.view(quiet).waitWarn, null);
+    coord.cancel(quiet.id, 'test');
+
+    coord.config.hangWarnings = true;
+    const d = dir('t68');
+    const run = cli(['run', '--dir', d, '--remote-ok', '--host', 'vm', '--', 'true']);
+    const j = await waitingIn(d);
+    await until(() => j.waitWarn, 8000, 'a warning');
+    const w = coord.view(j).waitWarn;
+    assert.deepEqual(w.idle, ['mirror'], 'mirror shares its folder and is idle; vm is drained, far takes only repositories');
+    assert.match(w.text, new RegExp(`^waited \\S+ \\(\\S+ for the same reason\\) while mirror is idle: vm is drained; argus unpin ${j.id} lets it go anywhere, argus move ${j.id} mirror --force sends it there$`));
+    assert.ok(coord.events.some(e => e.kind === 'longwait' && e.jobId === j.id && /a warning: nothing is done to it/.test(e.text)));
+    const st = await cli(['status']);
+    assert.match(st.out, /long wait: waited .* while mirror is idle: vm is drained.*\(a warning only\)/);
+    await sleep(600);
+    assert.equal(j.state, 'waiting', 'nothing is done to it');
+    // its client said so on its stderr
+    coord.cancel(j.id, 'test');
+    const r = await run;
+    assert.match(r.err, new RegExp(`${j.id} has waited \\S+ .* while mirror is idle: vm is drained.*\\(a warning: nothing is done to it\\)`));
+  } finally {
+    coord.config.hangs = saved;
+    coord.config.hangWarnings = false;
+    coord.setHostState('vm', 'active', 'test');
+  }
 });

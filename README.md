@@ -45,6 +45,15 @@ A waiting job queued for one host (`--host H`) can be let go with `argus unpin I
 wherever there is room, or sent to another with `argus move ID HOST --force`; its `argus run` keeps
 waiting and runs it where it is granted. A running job stays where it is.
 
+`argus run --host H` is refused at once, with the reason and status 2, when H can never take the
+job, so it never waits for nothing: H does not share or mirror its folder (a copy worker: it is
+not in a git repository there), H is a worker and the job has no `--remote-ok`, H takes only other
+projects or tags, its `--needs` names a resource that is not there or is tied to another host, or
+its `--mem` (or H's own cap, without one) is more than H's memory less what H holds back. A drained,
+paused, full or silent H is only a wait. A job with no `--host` is refused the same way when no host
+at all could take it. A waiting job that new settings (`argus reload`) or a host's memory rule out
+in the same way ends, with the reason in `argus recent` ("refused: ..."), and its `argus run` exits 2.
+
 `argus help` has the options. How jobs are placed, and why, is in [docs/plan.md](docs/plan.md).
 
 ## Settings
@@ -141,6 +150,15 @@ time, 59 min so far, usually done in 2 min"), in `argus status --json` (`suspect
 event, and on the stderr of its `argus run`, so the session that started it sees it there.
 `argus run --no-hang-warn` keeps one job out of it. The thresholds are `hangs` in `config.json`
 ([docs/setup.md](docs/setup.md)).
+
+The same switch warns of a **long wait**: a job that has waited 30 minutes (`hangs.longWait`) for
+the same reason, while a host it could use, were it not pinned with `--host` or `argus move`, is
+idle (active, reporting, running no Argus job, less than a processor busy). One waiting for its
+folder or a resource that another Argus job has is let be, since that job ends some day. The
+warning names the idle hosts and, for a pinned job, how to let it go (`argus unpin ID`, or
+`argus move ID HOST --force`). It shows in `argus status` ("long wait: ..."), in `--json`
+(`waitWarn`), on the page, as a `longwait` event, and on the stderr of its `argus run`, again every
+10 minutes. Nothing is done to the job: it keeps waiting.
 
 ## Documents
 

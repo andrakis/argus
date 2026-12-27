@@ -397,3 +397,62 @@ test('a job that may not leave the main host says why while another host is idle
   const r2 = place({ hosts: [main(), host('vm', { state: 'drain' })], resources: [], jobs: [...run, b] });
   assert.doesNotMatch(r2.reasons.get(b.id), /stays on/);
 });
+
+// ---- what can never run ----
+import { cannotEver, couldUse } from '../server/sched.mjs';
+const fit = (hosts, resources = []) => ({ hosts, resources });
+
+test('never: a job pinned to a host that does not share its folder, or is too small for its memory', () => {
+  const vm = host('vm', { memTotal: 4 * GB, memReserve: 256 * 2 ** 20 });
+  assert.equal(cannotEver(fit([main(), vm]), job({ remoteOk: true, onlyHost: 'vm', dir: '/elsewhere/a' })), 'vm does not share /elsewhere/a');
+  assert.equal(cannotEver(fit([main(), vm]), job({ remoteOk: true, onlyHost: 'vm', mem: 6 * GB })), 'vm is too small for its 6 GB of memory');
+  assert.equal(cannotEver(fit([main(), vm]), job({ remoteOk: true, onlyHost: 'vm', mem: 3 * GB })), null, '3 GB fits in 4 less 256 MB');
+  // memory never reported: not judged on it
+  assert.equal(cannotEver(fit([main(), host('vm')]), job({ remoteOk: true, onlyHost: 'vm', mem: 6 * GB })), null);
+  assert.equal(cannotEver(fit([main(), vm]), job({ onlyHost: 'vm' })), 'it may not leave the main host');
+  assert.equal(cannotEver(fit([main()]), job({ onlyHost: 'gone' })), 'no such host: gone');
+});
+
+test('never: tags, projects, a copy worker and resources rule a host out; drained, full or silent ones do not', () => {
+  const tagged = host('far', { tags: ['far'] });
+  assert.equal(cannotEver(fit([main(), tagged]), job({ remoteOk: true, onlyHost: 'far' })), 'far takes only jobs tagged far');
+  assert.equal(cannotEver(fit([main(), tagged]), job({ remoteOk: true, onlyHost: 'far', tags: ['far'] })), null);
+  assert.equal(cannotEver(fit([main(), host('p', { projects: ['web'] })]), job({ remoteOk: true, onlyHost: 'p', project: 'db' })), 'p takes only web');
+  assert.match(cannotEver(fit([main(), host('c', { copy: true })]), job({ remoteOk: true, onlyHost: 'c' })), /takes only jobs in a git repository under \/src/);
+  const res = [{ name: 'browser', host: 'main' }, { name: 'other', host: 'vm' }];
+  assert.equal(cannotEver(fit([main(), host('vm')], res), job({ remoteOk: true, onlyHost: 'vm', needs: ['browser'] })), 'it may only run on vm and main');
+  assert.equal(cannotEver(fit([main(), host('vm')], res), job({ needs: ['browser', 'other'] })), 'its resources are on different hosts');
+  assert.equal(cannotEver(fit([main()], res), job({ needs: ['nope'] })), 'no such resource: nope');
+  for (const o of [{ state: 'drain' }, { state: 'pause' }, { fresh: false }, { mountsOk: false }, { busy: 10 }, { slots: 0 }]) {
+    assert.equal(cannotEver(fit([main(), host('vm', o)]), job({ remoteOk: true, onlyHost: 'vm' })), null, JSON.stringify(o));
+  }
+});
+
+test('never: an unpinned job is refused only when no host at all could take it', () => {
+  const small = { memTotal: 2 * GB };
+  assert.equal(cannotEver(fit([main(small), host('vm')]), job({ remoteOk: true, mem: 4 * GB })), null, 'vm has not said how big it is');
+  assert.equal(cannotEver(fit([main(small), host('vm', small)]), job({ remoteOk: true, dir: '/elsewhere/a', mem: 4 * GB })),
+    'no host can ever run it: main is too small for its 4 GB of memory; vm does not share /elsewhere/a');
+  assert.equal(cannotEver(fit([main(small), host('vm', small)]), job({ mem: 4 * GB })),
+    'no host can ever run it: main is too small for its 4 GB of memory; and it may not leave the main host (it was queued without --remote-ok)');
+  assert.equal(cannotEver(fit([main(), host('vm')]), job({ dir: '/elsewhere/a' })), null, 'the main host takes it');
+  assert.equal(cannotEver(fit([main()]), job({ kind: 'hold', dir: null, needs: [] })), null, 'a hold is never refused here');
+});
+
+test('never agrees with the placer: a pinned job it refuses is one place() gives the same reason for', () => {
+  const vm = host('vm', { memTotal: 4 * GB, memAvail: 3 * GB });
+  for (const o of [{ dir: '/elsewhere/a' }, { mem: 6 * GB }, { tags: [] }]) {
+    const hs = [main(), { ...vm, tags: o.tags ? ['far'] : null }];
+    const j = job({ remoteOk: true, onlyHost: 'vm', ...o });
+    const no = cannotEver(fit(hs), j);
+    assert.ok(no, JSON.stringify(o));
+    assert.equal(place({ hosts: hs, resources: [], jobs: [j] }).reasons.get(j.id), no);
+  }
+});
+
+test('couldUse: the hosts a pinned job could take, were it not pinned', () => {
+  const hs = [main(), host('vm'), host('other', { shares: ['/other'] }), host('far', { tags: ['far'] })];
+  assert.deepEqual(couldUse(fit(hs), job({ remoteOk: true, onlyHost: 'vm' })).map(h => h.name), ['main', 'vm']);
+  assert.deepEqual(couldUse(fit(hs), job({ onlyHost: 'vm' })).map(h => h.name), ['main']);
+  assert.deepEqual(couldUse(fit(hs, [{ name: 'b', host: 'vm' }]), job({ remoteOk: true, needs: ['b'] })).map(h => h.name), ['vm'], 'its resource ties it');
+});

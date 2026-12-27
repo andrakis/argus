@@ -25,7 +25,7 @@
 // history at all, `noHistory`. It clears when progress comes again.
 
 const MIN = 60000;
-export const HANG_DEFAULTS = { overdue: 3, minQuiet: 5 * MIN, maxQuiet: 60 * MIN, noHistory: 20 * MIN, cpuIdle: 0.05, pastDue: 5 * MIN };
+export const HANG_DEFAULTS = { overdue: 3, minQuiet: 5 * MIN, maxQuiet: 60 * MIN, noHistory: 20 * MIN, cpuIdle: 0.05, pastDue: 5 * MIN, longWait: 30 * MIN };
 
 // the watch of a job that starts now (kept on the job, not in the store)
 export function newWatch(now) {
