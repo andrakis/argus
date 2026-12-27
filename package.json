@@ -16,7 +16,7 @@
     "test": "node --test --test-concurrency=1 test/*.test.mjs"
   },
   "devDependencies": {
-    "@electric-sql/pglite": "^0.3.0"
+    "@electric-sql/pglite": "^0.6.4"
   },
   "optionalDependencies": {
     "mysql2": "^3.26.4",
