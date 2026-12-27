@@ -13,8 +13,8 @@ importers:
         version: 0.3.16
     optionalDependencies:
       mysql2:
-        specifier: ^3.26.4
-        version: 3.26.4(@types/node@26.6.11)
+        specifier: ^3.27.0
+        version: 3.27.0(@types/node@26.6.11)
       pg:
         specifier: ^8.13.0
         version: 8.23.1
@@ -87,8 +87,8 @@ packages:
     resolution: {integrity: sha512-5J9ysMYUpYIg9RF2vJpy9SinEmSviFSe0GyPpCQ4L5QSkLAgeLXlTAOu2ZwWUU5m+0SBl6gUU1R1ZQB3aKypfA==}
     engines: {bun: '>=1.0.0', deno: '>=1.30.0', node: '>=8.0.0'}
 
-  mysql2@3.26.4:
-    resolution: {integrity: sha512-BNb7IMf9YLc6sQ0atVCRmFPn0khChpsrsFq9OtmMGfOG8FDGHDP9yHrtniXcsrqGNHpI73Ar22VohguFXhC/0w==}
+  mysql2@3.27.0:
+    resolution: {integrity: sha512-KpQtTHxL5zxnAgkxeTGxqD7IJozLIXleWLXw814ic07jY/+1N6r2CFjdvzdwGmN8hmKRbkFzWSPigEhpubliLw==}
     engines: {node: '>= 8.0'}
     peerDependencies:
       '@types/node': '>= 8'
@@ -219,7 +219,7 @@ snapshots:
   lru.min@1.1.5:
     optional: true
 
-  mysql2@3.26.4(@types/node@26.6.11):
+  mysql2@3.27.0(@types/node@26.6.11):
     dependencies:
       '@types/node': 26.6.11
       aws-ssl-profiles: 1.1.2
