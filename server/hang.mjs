@@ -103,6 +103,6 @@ export function suspectOf(j, now, c = HANG_DEFAULTS) {
   if (line != null && line >= W) parts.push(bytes < W ? `its output only repeats (no new line for ${span(line)})` : `quiet ${span(line)}`);
   if (procs != null && procs >= W) parts.push('no new processes');
   if (cpu != null) parts.push(cpu >= W ? 'little processor time' : 'busy on the processor');
-  if (typ) parts.push(`${span(ran)} so far, usually done in ${span(typ)}`);
+  if (typ) parts.push(`${span(ran)} so far, usually done in ${span(typ)}${j.typicalFrom ? ` (from ${j.typicalFrom.join(', ')})` : ''}`);
   return { kind, overdue, text: parts.join(', ') };
 }

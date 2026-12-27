@@ -1,7 +1,7 @@
 // The coordinator's state and rules: jobs, hosts, resources, leases. No HTTP here
 // (app.mjs), no SQL here (store.mjs), and no placing (sched.mjs).
 import os from 'node:os';
-import { place, memKept, cannotEver, couldUse } from './sched.mjs';
+import { place, memKept, cannotEver, couldUse, pastOn } from './sched.mjs';
 import { expandHome, fillPattern, age, parseSize } from '../lib/util.mjs';
 import { fileLocks, lockHolders } from '../lib/procs.mjs';
 import { keyOf, keyFor } from './jobkey.mjs';
@@ -12,6 +12,7 @@ const LIVE = new Set(['waiting', 'granted', 'running']);
 const FRESH_MS = 20000;
 const STARTING_MS = 30000;      // after a start, how long a host that has not reported yet takes nothing
 const AVOID_MS = 10 * 60e3;     // how long a job keeps off a host that could not take it
+const MEM_SAVE_MS = 10 * 60e3;   // how often a host's unchanged memory is saved again (so its age reads true)
 const HIST = 360;               // CPU readings kept a host for the page: 30 minutes at the agent's 5 s, to fill a wide box
 export const SLOW_KINDS = ['cpu', 'network'];
 
@@ -138,6 +139,7 @@ export class Coordinator {
     this.quiet = new Set();
     this.external = new Map();      // resource -> [{ pid, cmd, cwd }]
     this.lastSample = 0;
+    this.hostMem = new Map();       // name -> { total, at }: its memory as it last reported it (kept in the store)
   }
 
   async init() {
@@ -153,6 +155,7 @@ export class Coordinator {
     this.recent = s.recent;
     this.events = s.events;
     for (const h of s.hosts) if (this.hosts.has(h.name)) this.hosts.get(h.name).state = h.state;
+    for (const m of s.hostMem || []) if (m.total > 0) this.hostMem.set(m.name, { total: m.total, at: m.at });
     this.event({ kind: 'start', text: `argusd started: ${this.jobs.size} job(s) carried over` });
   }
 
@@ -259,7 +262,7 @@ export class Coordinator {
       this.event({ kind: 'resumed', jobId: j.id, host: r.host, text: `${j.id} came back running on ${r.host} (was ${r.oldId || '?'}): ${describe(j)}` });
       return j;
     }
-    Object.assign(j, pastOf(this.recentRuns(j)));    // what is known at once; the store's record follows
+    setPast(j, this.recentRuns(j));    // what is known at once; the store's record follows
     j.reasonSince = t;
     this.jobs.set(j.id, j);
     this.touch(j);
@@ -269,10 +272,9 @@ export class Coordinator {
         // (this one's own copy of a run first: a peak reported after its end may not be written yet)
         const mine = this.recentRuns(j), seen = new Set(mine.map(r => r.id));
         const runs = [...mine, ...rows.filter(r => !seen.has(r.id))].sort((a, b) => (b.endedAt ?? 0) - (a.endedAt ?? 0));
-        const past = pastOf(runs);
-        const before = JSON.stringify([j.typical, j.usualMem, j.usualCores]);
-        Object.assign(j, past);
-        if (this.jobs.has(j.id) && before !== JSON.stringify([j.typical, j.usualMem, j.usualCores])) { this.touch(j); this.schedule(); }
+        const before = JSON.stringify([j.typical, j.usualMem, j.usualCores, j.hostPast]);
+        setPast(j, runs);
+        if (this.jobs.has(j.id) && before !== JSON.stringify([j.typical, j.usualMem, j.usualCores, j.hostPast])) { this.touch(j); this.schedule(); }
       }).catch(() => {});
     }
     this.schedule();
@@ -307,7 +309,10 @@ export class Coordinator {
       parent: j.parent || null, lent: [...this.jobs.values()].filter(x => x.parent === j.id && x.state !== 'done').length,
       position: j.state === 'waiting' ? waiting.indexOf(j) + 1 : null, waitingCount: waiting.length,
       createdAt: j.createdAt, grantedAt: j.grantedAt, startedAt: j.startedAt, endedAt: j.endedAt,
-      expiresAt: j.expiresAt, limit: j.limit, report: j.report, typical: j.typical || null,
+      expiresAt: j.expiresAt, limit: j.limit, report: j.report,
+      // its usual time where it runs (or is pinned): from its runs there, else from its runs
+      // elsewhere, and then typicalFrom names those hosts
+      ...(p => ({ typical: p.typical || null, typicalFrom: p.typicalFrom }))(pastOn(j, j.host || j.movedTo || j.onlyHost)),
       client: j.client, pid: j.pid || null, sid: j.sid || null,
     };
   }
@@ -359,7 +364,7 @@ export class Coordinator {
 
   suspectView(j) {
     if (!j.suspectSince || j.state !== 'running' || !this.config.hangWarnings) return null;
-    const s = suspectOf(j, this.now(), this.config.hangs);
+    const s = suspectOf({ ...j, ...pastOn(j, j.host) }, this.now(), this.config.hangs);
     return s ? { ...s, since: j.suspectSince } : null;
   }
 
@@ -373,7 +378,7 @@ export class Coordinator {
       if (j.state !== 'running' || j.kind === 'hold') continue;
       const judged = on && j.hangWarn !== false && !parents.has(j.id);
       if (!judged) { if (j.suspectSince) { j.suspectSince = null; this.touch(j); } continue; }
-      const s = suspectOf({ ...j, watch: this.watchOf(j) }, t, this.config.hangs);
+      const s = suspectOf({ ...j, ...pastOn(j, j.host), watch: this.watchOf(j) }, t, this.config.hangs);
       if (!!s === !!j.suspectSince) continue;
       j.suspectSince = s ? t : null;
       this.event(s
@@ -384,13 +389,25 @@ export class Coordinator {
   }
 
   // ---- what can never run (sched.mjs cannotEver) ----
+  // a host's memory: { memTotal } from a fresh report; else { memKnown, memAge }, as
+  // it last reported it (before a restart too: the store keeps it), and how long ago
+  memOf(name) {
+    const h = this.hosts.get(name), t = this.now();
+    const rep = h?.report?.mem?.total ? { total: h.report.mem.total, at: h.reportAt } : null;
+    const saved = this.hostMem.get(name);
+    const m = rep && (!saved || rep.at >= saved.at) ? rep : saved;
+    if (!m) return { memTotal: null, memKnown: null, memAge: null };
+    if (t - m.at <= FRESH_MS) return { memTotal: m.total, memKnown: m.total, memAge: null };
+    return { memTotal: null, memKnown: m.total, memAge: Math.round((t - m.at) / 1000) };
+  }
+
   // the hosts and resources as the settings have them, with each host's memory as it
   // last reported it (memory does not come and go; a host never heard from is not judged on it)
   fitInput() {
     return {
       hosts: this.config.hosts.map(hc => ({
         name: hc.name, main: hc.main, shares: hc.shares, copy: !!hc.copy, projects: hc.projects, tags: hc.tags,
-        mem: hc.mem, memReserve: hc.memReserve, memTotal: this.hosts.get(hc.name)?.report?.mem?.total ?? null,
+        mem: hc.mem, memReserve: hc.memReserve, ...this.memOf(hc.name),
       })),
       resources: this.config.resources.map(r => ({ name: r.name, host: r.host || null })),
     };
@@ -574,6 +591,15 @@ export class Coordinator {
     }
     h.report = rep;
     h.reportAt = this.now();
+    // its size, for after a restart: when it changes, and now and then so that its age reads true
+    const total = rep.mem?.total;
+    if (Number.isFinite(total) && total > 0) {
+      const saved = this.hostMem.get(name);
+      if (!saved || saved.total !== total || h.reportAt - saved.at >= MEM_SAVE_MS) {
+        this.hostMem.set(name, { total, at: h.reportAt });
+        this.store.setHostMem?.(name, total, h.reportAt);
+      }
+    }
     // the last few minutes of how busy it was, for the page's graph
     if (rep.cpus && rep.busy != null) {
       (h.hist ||= []).push(Math.round(rep.busy / rep.cpus * 1000) / 1000);
@@ -711,6 +737,7 @@ export class Coordinator {
         load: fresh ? h.report.load ?? null : null, loadMax: hc.loadMax,
         mem: hc.mem, memReserve: hc.memReserve, memOver: hc.memOver,
         memTotal: fresh ? h.report.mem?.total ?? null : null, memAvail: fresh ? h.report.mem?.available ?? null : null,
+        memKnown: this.memOf(hc.name).memKnown, memAge: fresh ? null : this.memOf(hc.name).memAge,
         mountsOk: fresh ? h.report.mountsOk !== false : null,
         heldSlots: this.heldSlots.get(hc.name) || [], blockedSlots: [...h.blocked.keys()],
       };
@@ -786,6 +813,8 @@ export class Coordinator {
           cpus: r?.cpus ?? null, busy: r?.busy ?? null, load: r?.load ?? null, mem: r?.mem ?? null,
           disk: r?.disk ?? null, mountsOk: r?.mountsOk ?? null, uptime: r?.uptime ?? null, cpuModel: r?.cpuModel ?? null,
           memCap: hc.mem, argusCores: this.argusCores(hc.name), quiet: this.quiet.has(hc.name),
+          // its memory as it last reported it, kept across restarts (the store), and when
+          memKnown: (m => (m.memKnown ? { total: m.memKnown, at: t - (m.memAge || 0) * 1000 } : null))(this.memOf(hc.name)),
           // what its running jobs are kept to grow into, and what is left to give the next one
           // (free memory, and what swap may carry, less those and what is held back)
           ...(() => {
@@ -825,6 +854,21 @@ export function describe(j) {
 //   usualCores  processors: the most a good run kept busy on average (its
 //               processor time over its time), to a tenth
 //   usualQuiet  seconds: the longest a good run went without progress (hang.mjs)
+// A job's history: over every host it ran on (its own fields), and for each host
+// (hostPast: host -> what pastOf says of its runs there), so that one host's own
+// runs say what it does there (sched.mjs pastOn).
+export function setPast(j, runs) {
+  Object.assign(j, pastOf(runs));
+  const by = {};
+  for (const r of runs) if (r.host) (by[r.host] ||= []).push(r);
+  const hp = {};
+  for (const [h, rs] of Object.entries(by)) {
+    const p = pastOf(rs);
+    if (Object.values(p).some(v => v != null)) hp[h] = p;
+  }
+  j.hostPast = Object.keys(hp).length ? hp : null;
+}
+
 export function pastOf(runs) {
   const good = runs.filter(r => r.rc === 0 && r.startedAt != null && r.endedAt != null);
   const t = median(good.slice(0, 5).map(r => (r.endedAt - r.startedAt) / 1000));

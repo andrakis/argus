@@ -10,6 +10,7 @@
 //   events        sorted set: "000000000123 {json}", by time (the padded id keeps order)
 //   event:id      the last event id
 //   hosts         hash: name -> {state, at, by}
+//   hostmem       hash: name -> {total, at} (its memory as it last reported it)
 //   samples:HOST  sorted set: one sample (JSON) per time
 //   tokens        hash: hash -> {id, name, createdAt, lastUsed};  token:id the last id
 //   sessions      hash: hash -> {createdAt, expiresAt}
@@ -125,6 +126,10 @@ export class RedisStore extends QueuedStore {
     this.write(() => this.cmd('HSET', this.k('hosts'), name, JSON.stringify({ state, at, by: by || null })));
   }
 
+  setHostMem(name, total, at = Date.now()) {
+    this.write(() => this.cmd('HSET', this.k('hostmem'), name, JSON.stringify({ total, at })));
+  }
+
   sample(s) {
     const key = this.k('samples', s.host);
     const v = { at: s.at, cpus: s.cpus ?? null, busy: s.busy ?? null, argus: s.argus ?? null, load1: s.load1 ?? null, memTotal: s.memTotal ?? null, memAvail: s.memAvail ?? null };
@@ -169,10 +174,11 @@ export class RedisStore extends QueuedStore {
     const endedIds = await this.cmd('ZRANGE', this.k('ended'), 0, 199, 'REV');
     const recent = (await this.jobsById(endedIds)).map(recordToJob);
     const hosts = pairs(await this.cmd('HGETALL', this.k('hosts'))).map(([name, v]) => ({ name, state: JSON.parse(v).state }));
+    const hostMem = pairs(await this.cmd('HGETALL', this.k('hostmem'))).map(([name, v]) => ({ name, ...JSON.parse(v) }));
     const ev = await this.cmd('ZRANGE', this.k('events'), 0, 199, 'REV');
     const events = ev.map(m => JSON.parse(m.slice(m.indexOf(' ') + 1))).reverse();
     const top = pairs(await this.cmd('ZRANGE', this.k('jobs'), 0, 0, 'REV', 'WITHSCORES'));
-    return { jobs, recent, hosts, events, seq: top.length ? Number(top[0][1]) : 0 };
+    return { jobs, recent, hosts, hostMem, events, seq: top.length ? Number(top[0][1]) : 0 };
   }
 
   async runs(project, key, n = 10) {

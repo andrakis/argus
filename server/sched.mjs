@@ -10,6 +10,8 @@
 //            works on its own copy there, so a slow network does not matter), projects[] (only these, if set),
 //            tags[] (only jobs carrying one of these, if set), mem (the memory cap of a
 //            job that names none), memTotal, memAvail (bytes, or null: not known),
+//            memKnown (bytes: its memory as it last reported it, also from before a
+//            restart; memAge: seconds since, when that is not a fresh report),
 //            memReserve (bytes never promised to jobs), memOver (bytes that may be
 //            promised beyond memAvail: what its swap would carry), load (its load
 //            averages, or null), loadMax (load per processor past which it takes no
@@ -36,7 +38,7 @@
 //           stop: Set of running job ids that should be stopped (SIGSTOP),
 //           quiet: Set of host names kept quiet }
 
-import { sizeText } from '../lib/util.mjs';
+import { sizeText, age } from '../lib/util.mjs';
 
 export function under(dir, shares) {
   return (shares || []).some(s => dir === s || dir.startsWith(s.endsWith('/') ? s : s + '/'));
@@ -109,8 +111,9 @@ export function place({ hosts, resources, jobs, busyFolders = [], now = null }) 
   // more; its processors and the room it could grow into are lent too.
   const parents = new Set(jobs.filter(j => j.parent).map(j => j.parent));
 
-  for (const j of live) {
-    const h = H.get(j.host);
+  for (const j0 of live) {
+    const h = H.get(j0.host);
+    const j = onHost(j0, j0.host);
     if (h) {
       if (j.slot && j.slotIndex != null) h.used.add(j.slotIndex);
       const parked = parents.has(j.id);
@@ -190,6 +193,7 @@ export function place({ hosts, resources, jobs, busyFolders = [], now = null }) 
     for (const h0 of hosts) {
       const h = H.get(h0.name);
       if (target && h.name !== target) continue;
+      const jh = onHost(j, h.name);      // what its runs there say (else its runs elsewhere)
       if (h.starting) { why.push(`${h.name} has not reported since Argus started`); continue; }
       if (now != null && j.avoid?.[h.name] > now && !target) { why.push(`${h.name} could not take it lately (no copy there)`); continue; }
       if (!h.main) {
@@ -199,7 +203,7 @@ export function place({ hosts, resources, jobs, busyFolders = [], now = null }) 
         if (h.mountsOk === false) { why.push(`${h.name} has lost its shared folders`); continue; }
         // one that is known to need more than its cap there would only be stopped at it
         const cap = j.mem ?? h.mem;
-        if (cap && j.usualMem * 1.25 > cap && !target) { why.push(`${h.name} caps it at ${sizeText(cap)}, and it has used ${sizeText(j.usualMem)}`); continue; }
+        if (cap && jh.usualMem * 1.25 > cap && !target) { why.push(`${h.name} caps it at ${sizeText(cap)}, and it has used ${sizeText(jh.usualMem)}`); continue; }
         // a job that leans on what a worker is slow at goes elsewhere, unless sent there by name
         const slow = slowFor(h, j);
         if (slow.length && j.movedTo !== h.name && j.onlyHost !== h.name) { why.push(`${h.name} is slow at ${slow.join(' and ')}`); continue; }
@@ -213,11 +217,11 @@ export function place({ hosts, resources, jobs, busyFolders = [], now = null }) 
         continue;
       }
       if (quiet.has(h.name) && j.slot) { why.push(`${h.name} is kept quiet`); continue; }
-      const room = memRoom(h, j);
+      const room = memRoom(h, jh);
       if (room) {
         why.push(room);
         // it has its turn there when those jobs end, if it would fit then: else it would only hold up the rest
-        if (!memRoom({ ...h, memAvail: h.memAvail + h.jobMem, promised: 0 }, j)) blockedOn.push(h.name);
+        if (!memRoom({ ...h, memAvail: h.memAvail + h.jobMem, promised: 0 }, jh)) blockedOn.push(h.name);
         continue;
       }
       if (!j.slot) { grant = { id: j.id, host: h.name, slotIndex: null }; break; }
@@ -225,13 +229,13 @@ export function place({ hosts, resources, jobs, busyFolders = [], now = null }) 
       let k = -1;
       for (let i = 0; i < h.slots + h.parked; i++) if (!h.used.has(i) && !h.blocked.has(i)) { k = i; break; }
       if (k < 0) { why.push(`${h.name} runs ${h.slots} jobs at most, and has them${h.parked ? ` (and ${h.parked} lent)` : ''}`); blockedOn.push(h.name); continue; }
-      if (!cpuOk(h, j)) {
-        const n = coresOf(j, h);
+      if (!cpuOk(h, jh)) {
+        const n = coresOf(jh, h);
         why.push(`${h.name} has no ${n} processor${n === 1 ? '' : 's'} to spare (${h.busy.toFixed(1)} of ${h.cpus} in use; ${h.argusCores} for its Argus jobs)`);
         blockedOn.push(h.name);
         continue;
       }
-      const cores = coresOf(j, h);
+      const cores = coresOf(jh, h);
       const cpus = pickCpus(h, cores);
       grant = { id: j.id, host: h.name, slotIndex: k, cores, pin: cpus ? cpuList(cpus) : null };
       break;
@@ -246,7 +250,7 @@ export function place({ hosts, resources, jobs, busyFolders = [], now = null }) 
     }
     grants.push(grant);
     const h = H.get(grant.host);
-    if (j.kind !== 'hold') { const g = grows(j.mem ?? h.mem, j); h.promised += g; if (g) h.keeps.push({ id: j.id, bytes: g }); }
+    if (j.kind !== 'hold') { const g = grows(j.mem ?? h.mem, onHost(j, h.name)); h.promised += g; if (g) h.keeps.push({ id: j.id, bytes: g }); }
     if (grant.slotIndex != null) {
       h.used.add(grant.slotIndex); h.argusCores += grant.cores; h.running++;
       for (const c of listCpus(grant.pin)) h.pinned[c] = (h.pinned[c] || 0) + 1;
@@ -284,13 +288,17 @@ export function workerNever(h, j) {
 
 // a job whose memory cap is more than the host has, less what it holds back
 // (total: the host's memory, or null when it has not said)
-export function tooSmall(h, j, total = h.memTotal) {
+// (total: the host's memory, as it reports it now, else as it last reported it;
+// h.memAge: how many seconds ago that was, when it is not a fresh report)
+export function tooSmall(h, j, total = h.memTotal ?? h.memKnown) {
   const cap = j.kind === 'hold' ? 0 : j.mem ?? h.mem ?? 0;
   if (!cap || total == null) return null;
-  return cap > total - (h.memReserve || 0) ? `${h.name} is too small for its ${sizeText(cap)} of memory` : null;
+  if (cap <= total - (h.memReserve || 0)) return null;
+  const old = h.memTotal == null && h.memAge != null ? ` (it had ${sizeText(total)} when it last reported, ${age(h.memAge)} ago)` : '';
+  return `${h.name} is too small for its ${sizeText(cap)} of memory${old}`;
 }
 
-// why host h can never take job j, or null (h.memTotal: its memory as last reported, if ever)
+// why host h can never take job j, or null (its memory: memTotal or memKnown, if ever reported)
 export function hostNever(h, j) {
   return (!h.main && workerNever(h, j)) || tooSmall(h, j);
 }
@@ -363,7 +371,7 @@ export function memKept(jobs, host, now = null) {
   let n = 0;
   for (const j of jobs) {
     if (j.host !== host || (j.state !== 'granted' && j.state !== 'running') || j.kind === 'hold' || parents.has(j.id)) continue;
-    n += Math.max(0, grows(j.cap, j, now) - (j.used || 0));
+    n += Math.max(0, grows(j.cap, onHost(j, host), now) - (j.used || 0));
   }
   return n;
 }
@@ -372,10 +380,10 @@ export function memKept(jobs, host, now = null) {
 // what is kept for it? Why not, or null when there is (or nothing is known of it).
 export function memRoom(h, j) {
   const cap = j.kind === 'hold' ? 0 : j.mem ?? h.mem ?? 0;
+  const small = tooSmall(h, j);     // (also from what it said before a restart, before it reports again)
+  if (small) return small;
   if (!cap || h.memAvail == null) return null;
   const reserve = h.memReserve || 0;
-  const small = tooSmall(h, j);
-  if (small) return small;
   // one never run before starts with room for half its cap (a cap is a limit, not a
   // measure: few come near it); once running it is kept all of a cap it asked for until
   // it has shown what it uses (grows), so the next ones still count it in full
@@ -417,4 +425,31 @@ export function cpuOk(h, j) {
   if (h.running === 0) return true;
   const outside = Math.max(0, h.busy - h.argusCores);
   return outside + h.argusCores + coresOf(j, h) <= h.cpus + (h.overcommit ?? 1);
+}
+
+// ---- history, by host ----
+// A job's usual time, memory, processors and quiet stretch (coord.mjs pastOf) are
+// kept for every host it ran on (j.hostPast) and over all of them (j.typical, ...).
+// On one host its own runs there say what it does; where they say nothing yet, its
+// runs elsewhere do, unscaled (Argus has no measure of how much faster one host is),
+// and <field>From names the hosts they ran on. A record from before hostPast was kept
+// has only the overall figures, with no From.
+const PAST = ['typical', 'usualMem', 'usualCores', 'usualQuiet'];
+export function pastOn(j, host) {
+  const out = {}, hp = j.hostPast;
+  for (const f of PAST) {
+    const mine = host && hp ? hp[host]?.[f] : null;
+    if (mine != null || !hp || !host) { out[f] = mine ?? j[f] ?? null; out[`${f}From`] = null; continue; }
+    out[f] = j[f] ?? null;
+    const from = Object.keys(hp).filter(n => n !== host && hp[n]?.[f] != null);
+    out[`${f}From`] = out[f] != null && from.length ? from : null;
+  }
+  return out;
+}
+
+// the job as the placer sees it on one host: its memory and processors from its runs there
+export function onHost(j, host) {
+  if (!j.hostPast || !host) return j;
+  const p = pastOn(j, host);
+  return { ...j, usualMem: p.usualMem, usualCores: p.usualCores };
 }

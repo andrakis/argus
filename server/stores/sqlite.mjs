@@ -28,6 +28,8 @@ const SCHEMA = [
   // what a job is, for its history (jobkey.mjs): filled in for older rows by init()
   `alter table jobs add column job_key text;
    create index jobs_key on jobs (project, job_key, ended_at);`,
+  // each host's memory as it last reported it
+  `create table host_mem (name text primary key, total integer not null, at integer not null);`,
 ];
 
 const live = LIVE_STATES.map(s => `'${s}'`).join(',');
@@ -103,6 +105,11 @@ export class SqliteStore extends QueuedStore {
     name, state, at, by || null));
   }
 
+  setHostMem(name, total, at = Date.now()) {
+    this.write(() => this.run(`insert into host_mem (name, total, at) values (?,?,?)
+      on conflict (name) do update set total=excluded.total, at=excluded.at`, name, total, at));
+  }
+
   sample(s) {
     this.write(() => this.run(`insert into samples (host, at, cpus, busy, argus, load1, mem_total, mem_avail) values (?,?,?,?,?,?,?,?)
       on conflict do nothing`, s.host, s.at, s.cpus ?? null, s.busy ?? null, s.argus ?? null, s.load1 ?? null, s.memTotal ?? null, s.memAvail ?? null));
@@ -123,10 +130,11 @@ export class SqliteStore extends QueuedStore {
     const jobs = this.all(`select * from jobs where state in (${live}) order by seq`).map(rowToJob);
     const recent = this.all(`select * from jobs where state not in (${live}) order by ended_at desc nulls last limit 200`).map(rowToJob);
     const hosts = this.all('select name, state from hosts').map(r => ({ name: r.name, state: r.state }));
+    const hostMem = this.all('select name, total, at from host_mem').map(r => ({ name: r.name, total: Number(r.total), at: Number(r.at) }));
     const events = this.all('select * from events order by id desc limit 200')
       .map(e => ({ at: e.at, jobId: e.job_id, host: e.host, kind: e.kind, text: e.text })).reverse();
     const seq = Number(this.get('select coalesce(max(seq), 0) as n from jobs').n);
-    return { jobs, recent, hosts, events, seq };
+    return { jobs, recent, hosts, hostMem, events, seq };
   }
 
   async runs(project, key, n = 10) {

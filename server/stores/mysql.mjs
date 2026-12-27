@@ -29,6 +29,10 @@ const SCHEMA = [
     'alter table jobs add column job_key char(64)',
     'create index jobs_key on jobs (project, job_key, ended_at)',
   ],
+  // each host's memory as it last reported it
+  [
+    'create table if not exists host_mem (name varchar(255) primary key, total bigint not null, at bigint not null)',
+  ],
 ];
 
 const sha = s => (s == null ? null : crypto.createHash('sha256').update(s).digest('hex'));
@@ -114,6 +118,11 @@ export class MysqlStore extends QueuedStore {
     [name, state, at, by || null]));
   }
 
+  setHostMem(name, total, at = Date.now()) {
+    this.write(() => this.q(`insert into host_mem (name, total, at) values (?,?,?)
+      on duplicate key update total=values(total), at=values(at)`, [name, total, at]));
+  }
+
   sample(s) {
     this.write(() => this.q(`insert ignore into samples (host, at, cpus, busy, argus, load1, mem_total, mem_avail) values (?,?,?,?,?,?,?,?)`,
       [s.host, s.at, s.cpus ?? null, s.busy ?? null, s.argus ?? null, s.load1 ?? null, s.memTotal ?? null, s.memAvail ?? null]));
@@ -135,10 +144,11 @@ export class MysqlStore extends QueuedStore {
     const recent = (await this.q(`select * from jobs where state not in (${live})
       order by ended_at is null, ended_at desc limit 200`)).map(rowToJob);
     const hosts = (await this.q('select name, state from hosts')).map(r => ({ name: r.name, state: r.state }));
+    const hostMem = (await this.q('select name, total, at from host_mem')).map(r => ({ name: r.name, total: Number(r.total), at: Number(r.at) }));
     const events = (await this.q('select * from events order by id desc limit 200'))
       .map(e => ({ at: Number(e.at), jobId: e.job_id, host: e.host, kind: e.kind, text: e.message })).reverse();
     const seq = Number((await this.q('select coalesce(max(seq), 0) as n from jobs'))[0].n);
-    return { jobs, recent, hosts, events, seq };
+    return { jobs, recent, hosts, hostMem, events, seq };
   }
 
   async runs(project, key, n = 10) {

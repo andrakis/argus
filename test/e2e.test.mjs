@@ -892,3 +892,52 @@ test('long wait: a job waiting with an idle host it could use is warned of (stat
     coord.setHostState('vm', 'active', 'test');
   }
 });
+
+test('a restart with a host silent still refuses a pinned job too big for it, by the size the store kept; a fresh report replaces it', async () => {
+  coord.report('vm', { cpus: 4, busy: 0, mountsOk: true, mem: { total: 4 * 2 ** 30, available: 3 * 2 ** 30 } });
+  await store.idle();
+  assert.ok((await store.load()).hostMem.some(m => m.name === 'vm' && m.total === 4 * 2 ** 30), 'saved as it reported');
+  const later = Date.now() + 2 * 86400e3;   // two days on, and vm has said nothing since
+  const again = new Coordinator({ config: config(), store, checkLocks: false, now: () => later });
+  await again.init();
+  assert.throws(() => again.createJob({ argv: ['true'], dir: dir('t69'), remoteOk: true, onlyHost: 'vm', mem: '6G' }, 'test'),
+    /refused: this job can never run on vm: vm is too small for its 6 GB of memory \(it had 4 GB when it last reported, \S+ ago\)/);
+  const vm = again.snapshot().hosts.find(h => h.name === 'vm');
+  assert.equal(vm.memKnown.total, 4 * 2 ** 30);
+  assert.ok(later - vm.memKnown.at >= 2 * 86400e3 - 60e3, 'its age shows');
+  // it reports again, bigger: that counts, and is kept
+  again.report('vm', { cpus: 4, busy: 0, mountsOk: true, mem: { total: 8 * 2 ** 30, available: 7 * 2 ** 30 } });
+  again.setHostState('vm', 'drain', 'test');
+  const j = again.createJob({ argv: ['true'], dir: dir('t69'), remoteOk: true, onlyHost: 'vm', mem: '6G' }, 'test');
+  assert.equal(j.state, 'waiting');
+  again.cancel(j.id, 'test');
+  again.setHostState('vm', 'active', 'test');
+  await store.idle();
+  assert.ok((await store.load()).hostMem.some(m => m.name === 'vm' && m.total === 8 * 2 ** 30));
+  coord.hostMem.delete('vm');   // (the live coordinator: as it was)
+});
+
+test('a job with history only on another host gets an estimate said to be from there; its own runs there win', async () => {
+  const { keyOf } = await import('../server/jobkey.mjs');
+  const argv = ['make', 't70'];
+  const run = (id, host, secs) => ({ id, seq: 0, kind: 'run', project: 't70', argv, key: keyOf(argv), needs: [], state: 'done', rc: 0, host,
+    startedAt: Date.now() - secs * 1000 - 5000, endedAt: Date.now() - 5000, createdAt: Date.now() - secs * 1000 - 6000 });
+  coord.recent.unshift(run('jx701', 'mirror', 720));
+  coord.setHostState('vm', 'drain', 'test');
+  try {
+    const a = coord.createJob({ argv, project: 't70', dir: dir('t70'), remoteOk: true, onlyHost: 'vm' }, 'test');
+    const v = coord.view(a);
+    assert.deepEqual([v.typical, v.typicalFrom], [720, ['mirror']]);
+    const st = await cli(['status']);
+    assert.match(st.out, new RegExp(`${a.id} +\\S+ \\(usually \\S+ \\(from mirror\\)\\)`));
+    coord.cancel(a.id, 'test');
+    // once it has run on vm, that is what counts there
+    coord.recent.unshift(run('jx702', 'vm', 60));
+    const b = coord.createJob({ argv, project: 't70', dir: dir('t70'), remoteOk: true, onlyHost: 'vm' }, 'test');
+    assert.deepEqual([coord.view(b).typical, coord.view(b).typicalFrom], [60, null]);
+    coord.cancel(b.id, 'test');
+  } finally {
+    coord.setHostState('vm', 'active', 'test');
+    coord.recent = coord.recent.filter(r => !/^jx70/.test(r.id));
+  }
+});

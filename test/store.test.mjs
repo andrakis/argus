@@ -29,7 +29,7 @@ for (const kind of KINDS) {
     after(async () => { await s.idle(); await s.dropTestData?.(); await s.close(); fs.rmSync(dir, { recursive: true, force: true }); });
 
     test('an empty store loads as nothing', async () => {
-      assert.deepEqual(await s.load(), { jobs: [], recent: [], hosts: [], events: [], seq: 0 });
+      assert.deepEqual(await s.load(), { jobs: [], recent: [], hosts: [], hostMem: [], events: [], seq: 0 });
       assert.equal(s.pending, 0);
       assert.equal(s.error, null);
     });
@@ -72,6 +72,16 @@ for (const kind of KINDS) {
       await s.idle();
       const h = Object.fromEntries((await s.load()).hosts.map(x => [x.name, x.state]));
       assert.deepEqual(h, { vm: 'pause', builder: 'active' });
+    });
+
+    test('host memory: the latest report of each host\'s size, and when', async () => {
+      s.setHostMem('vm', 4 * 2 ** 30, T0);
+      s.setHostMem('vm', 6 * 2 ** 30, T0 + DAY);
+      s.setHostMem('builder', 16 * 2 ** 30, T0);
+      await s.idle();
+      const m = Object.fromEntries((await s.load()).hostMem.map(x => [x.name, [x.total, x.at]]));
+      assert.deepEqual(m, { vm: [6 * 2 ** 30, T0 + DAY], builder: [16 * 2 ** 30, T0] });
+      assert.deepEqual((await s.load()).hosts.map(x => x.name).sort(), ['builder', 'vm'], 'host states are their own');
     });
 
     test('runs: the ended runs of one job, found by what it is, newest first, with what they used', async () => {

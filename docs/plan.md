@@ -154,6 +154,13 @@ memory less its reserve (as the host last reported it; one never heard from is n
 memory). A job pinned to such a host, or one no host could take, is refused when it is queued
 (`argus run` exits 2), and one already waiting when new settings or a host's report rule it out ends
 as cancelled by Argus, its note "refused: ...". Drained, paused, full or silent hosts are waits.
+A host's memory is its last report's, kept in the store (`host_mem`), so this holds across a restart
+before the host reports again; the refusal gives that figure's age.
+
+History is kept by host (`hostPast` on a job, from `pastOf()` of its runs on each host): on a host,
+its runs there say its usual time, memory, processors and quiet; where there are none, its runs on
+other hosts do, unscaled, and the view marks the time `typicalFrom` those hosts. The placer counts a
+job's memory and processors on each host it considers by the same rule (`onHost()`).
 
 Time limits and stall reports carry over from `c4-lock`: a job running past `--report` (default
 2 h) gets a report (its processes, their CPU over a minute, its files open for writing and their

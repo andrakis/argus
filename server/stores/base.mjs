@@ -7,11 +7,12 @@
 //   init()                          make or update the schema
 //   close()
 //   queued, never awaited by the coordinator:
-//     saveJob(j), event(e), setHostState(name, state, by, at), sample(s),
+//     saveJob(j), event(e), setHostState(name, state, by, at), setHostMem(name, total, at), sample(s),
 //     touchToken(hash, at), prune(days, now)
 //   reads:
 //     load() -> { jobs (live, by seq), recent (ended, newest first, 200),
-//                 hosts [{ name, state }], events (last 200, oldest first), seq }
+//                 hosts [{ name, state }], hostMem [{ name, total, at }] (each host's memory as it
+//                 last reported it), events (last 200, oldest first), seq }
 //     runs(project, key, n) -> the last n ended ('done') runs of one job, newest
 //                                first: its key is keyOf(argv) (jobkey.mjs)
 //   logins (awaited):
@@ -73,7 +74,7 @@ export function specOf(j) {
     limit: j.limit, report: j.report, expiresAt: j.expiresAt, pid: j.pid, sid: j.sid, pstart: j.pstart,
     pin: j.pin, cancelledBy: j.cancelledBy, typical: j.typical,
     mem: j.mem, cap: j.cap, peakMem: j.peakMem, usualMem: j.usualMem, oom: j.oom,
-    cpuSec: j.cpuSec, usualCores: j.usualCores, maxQuiet: j.maxQuiet, usualQuiet: j.usualQuiet,
+    cpuSec: j.cpuSec, usualCores: j.usualCores, maxQuiet: j.maxQuiet, usualQuiet: j.usualQuiet, hostPast: j.hostPast,
   };
 }
 

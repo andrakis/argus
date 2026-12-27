@@ -86,6 +86,11 @@ export class PgStore extends QueuedStore {
       on conflict (name) do update set state=$2, updated_at=$3, updated_by=$4`, [name, state, ts(at), by || null]));
   }
 
+  setHostMem(name, total, at = Date.now()) {
+    this.write(() => this.q(`insert into host_mem (name, total, at) values ($1,$2,$3)
+      on conflict (name) do update set total=$2, at=$3`, [name, total, ts(at)]));
+  }
+
   sample(s) {
     this.write(() => this.q(`insert into samples (host, at, cpus, busy, argus, load1, mem_total, mem_avail) values ($1,$2,$3,$4,$5,$6,$7,$8)
       on conflict do nothing`, [s.host, ts(s.at), s.cpus, s.busy, s.argus, s.load1, s.memTotal, s.memAvail]));
@@ -107,11 +112,12 @@ export class PgStore extends QueuedStore {
     const recent = (await this.q(`select * from jobs where state not in (${live})
       order by ended_at desc nulls last limit 200`)).rows.map(rowToJob);
     const hosts = (await this.q('select name, state from hosts')).rows;
+    const hostMem = (await this.q('select name, total, at from host_mem')).rows.map(r => ({ name: r.name, total: Number(r.total), at: ms(r.at) }));
     const events = (await this.q('select * from events order by id desc limit 200')).rows.map(e => ({
       at: ms(e.at), jobId: e.job_id, host: e.host, kind: e.kind, text: e.text,
     })).reverse();
     const seq = Number((await this.q('select coalesce(max(seq), 0) as n from jobs')).rows[0].n);
-    return { jobs, recent, hosts, events, seq };
+    return { jobs, recent, hosts, hostMem, events, seq };
   }
 
   async runs(project, key, n = 10) {

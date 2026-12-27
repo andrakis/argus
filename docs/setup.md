@@ -46,7 +46,10 @@ not change what runs.
 
    and in `server.env`: `PGHOST=/var/run/postgresql` and `PGDATABASE=argus` (those two alone also
    mean Postgres, as does `ARGUS_DATABASE_URL`). Every store makes its schema at start;
-   `argusd admin store` says which one is in use. The MySQL and Redis drivers (`mysql2`, `redis`)
+   `argusd admin store` says which one is in use. Besides jobs and events, the store keeps each
+   host's state (drained, paused) and its memory as it last reported it (refreshed every 10 minutes
+   while it reports), so a restarted coordinator knows how big a silent host is; with several
+   coordinator copies on one database, they share it. The MySQL and Redis drivers (`mysql2`, `redis`)
    are optional packages that `pnpm install` brings; the other stores need nothing. The page's
    password goes in this file too (see [The page](#the-page)).
 

@@ -34,6 +34,7 @@ export class JsonStore extends QueuedStore {
     this.jobs = new Map();        // id -> record (jobRecord shape)
     this.events = [];             // { id, at, jobId, host, kind, text }
     this.hosts = new Map();       // name -> { state, at, by }
+    this.hostMem = new Map();     // name -> { total, at }
     this.samples = [];
     this.tokens = new Map();      // hash -> { id, name, createdAt, lastUsed }
     this.sessions = new Map();    // hash -> { createdAt, expiresAt }
@@ -52,6 +53,7 @@ export class JsonStore extends QueuedStore {
       case 'job': this.jobs.set(rec.v.id, rec.v); break;
       case 'event': this.events.push(rec.v); this.nextEvent = Math.max(this.nextEvent, rec.v.id + 1); break;
       case 'host': this.hosts.set(rec.name, { state: rec.state, at: rec.at, by: rec.by }); break;
+      case 'hostMem': this.hostMem.set(rec.name, { total: rec.total, at: rec.at }); break;
       case 'sample': this.samples.push(rec.v); break;
       case 'token': this.tokens.set(rec.hash, { id: rec.id, name: rec.name, createdAt: rec.at, lastUsed: rec.lastUsed ?? null }); this.nextToken = Math.max(this.nextToken, rec.id + 1); break;
       case 'tokenUsed': { const t = this.tokens.get(rec.hash); if (t) t.lastUsed = rec.at; break; }
@@ -122,6 +124,7 @@ export class JsonStore extends QueuedStore {
     for (const v of this.jobs.values()) recs.push({ t: 'job', v });
     for (const v of this.events) recs.push({ t: 'event', v });
     for (const [name, h] of this.hosts) recs.push({ t: 'host', name, state: h.state, at: h.at, by: h.by });
+    for (const [name, m] of this.hostMem) recs.push({ t: 'hostMem', name, total: m.total, at: m.at });
     for (const v of this.samples) recs.push({ t: 'sample', v });
     for (const [hash, t] of this.tokens) recs.push({ t: 'token', hash, id: t.id, name: t.name, at: t.createdAt, lastUsed: t.lastUsed });
     for (const [hash, s] of this.sessions) recs.push({ t: 'session', hash, at: s.createdAt, expiresAt: s.expiresAt });
@@ -179,6 +182,7 @@ export class JsonStore extends QueuedStore {
   }
 
   setHostState(name, state, by, at = Date.now()) { this.write(() => this.append({ t: 'host', name, state, at, by: by || null })); }
+  setHostMem(name, total, at = Date.now()) { this.write(() => this.append({ t: 'hostMem', name, total, at })); }
 
   sample(s) {
     const v = { host: s.host, at: s.at, cpus: s.cpus ?? null, busy: s.busy ?? null, argus: s.argus ?? null, load1: s.load1 ?? null, memTotal: s.memTotal ?? null, memAvail: s.memAvail ?? null };
@@ -198,9 +202,10 @@ export class JsonStore extends QueuedStore {
     const recent = all.filter(j => !LIVE.has(j.state))
       .sort((a, b) => (b.endedAt ?? -Infinity) - (a.endedAt ?? -Infinity)).slice(0, 200).map(recordToJob);
     const hosts = [...this.hosts].map(([name, h]) => ({ name, state: h.state }));
+    const hostMem = [...this.hostMem].map(([name, m]) => ({ name, total: m.total, at: m.at }));
     const events = [...this.events].sort((a, b) => a.id - b.id).slice(-200).map(({ id, ...e }) => e);
     const seq = all.reduce((m, j) => Math.max(m, j.seq || 0), 0);
-    return { jobs, recent, hosts, events, seq };
+    return { jobs, recent, hosts, hostMem, events, seq };
   }
 
   async runs(project, key, n = 10) {

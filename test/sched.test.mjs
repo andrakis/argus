@@ -456,3 +456,36 @@ test('couldUse: the hosts a pinned job could take, were it not pinned', () => {
   assert.deepEqual(couldUse(fit(hs), job({ onlyHost: 'vm' })).map(h => h.name), ['main']);
   assert.deepEqual(couldUse(fit(hs, [{ name: 'b', host: 'vm' }]), job({ remoteOk: true, needs: ['b'] })).map(h => h.name), ['vm'], 'its resource ties it');
 });
+
+// ---- a host's memory from before a restart; history by host ----
+import { pastOn, onHost } from '../server/sched.mjs';
+
+test('a host silent since a restart is judged by the memory it last reported, and says how old that is', () => {
+  const vm = host('vm', { fresh: false, memTotal: null, memKnown: 4 * GB, memAge: 2 * 86400 });
+  assert.match(cannotEver(fit([main(), vm]), job({ remoteOk: true, onlyHost: 'vm', mem: 6 * GB })),
+    /^vm is too small for its 6 GB of memory \(it had 4 GB when it last reported, \S+ ago\)$/);
+  // the main host takes jobs without reports: the placer holds back one too big for it all the same
+  const m = main({ fresh: false, memTotal: null, memAvail: null, memKnown: 2 * GB, memAge: 600 });
+  const j = job({ mem: 4 * GB });
+  const r = place({ hosts: [m], resources: [], jobs: [j] });
+  assert.equal(r.grants.length, 0);
+  assert.match(r.reasons.get(j.id), /main is too small for its 4 GB of memory \(it had 2 GB/);
+  // a fresh report is what counts once there is one
+  assert.equal(cannotEver(fit([main(), host('vm', { memTotal: 8 * GB, memKnown: 4 * GB })]), job({ remoteOk: true, onlyHost: 'vm', mem: 6 * GB })), null);
+});
+
+test('history by host: a host\'s own runs win; else the runs elsewhere, said to be from there', () => {
+  const j = job({ typical: 700, usualMem: 2 * GB, usualCores: 4, usualQuiet: 30,
+    hostPast: { slow: { typical: 700, usualMem: 2 * GB, usualCores: 4, usualQuiet: 30 }, fast: { typical: 100, usualMem: null, usualCores: 2, usualQuiet: null } } });
+  assert.deepEqual([pastOn(j, 'fast').typical, pastOn(j, 'fast').typicalFrom], [100, null]);
+  assert.deepEqual([pastOn(j, 'fast').usualMem, pastOn(j, 'fast').usualMemFrom], [2 * GB, ['slow']], 'none there: from elsewhere');
+  assert.deepEqual([pastOn(j, 'new').typical, pastOn(j, 'new').typicalFrom], [700, ['slow', 'fast']]);
+  assert.deepEqual([pastOn(j, null).typical, pastOn(j, null).typicalFrom], [700, null], 'no host in mind: over all of them');
+  assert.equal(onHost(j, 'fast').usualCores, 2);
+  assert.equal(onHost(j, 'new').usualCores, 4);
+  const old = job({ typical: 50 });   // a record from before hostPast
+  assert.deepEqual([pastOn(old, 'vm').typical, pastOn(old, 'vm').typicalFrom], [50, null]);
+  // the placer counts a job's processors there by its runs there
+  const r = place({ hosts: [main({ cpus: 10 })], resources: [], jobs: [job({ cores: null, usualCores: 6, hostPast: { main: { usualCores: 2 } } })] });
+  assert.equal(r.grants[0].cores, 2);
+});

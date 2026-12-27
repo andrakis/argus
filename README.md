@@ -54,6 +54,20 @@ paused, full or silent H is only a wait. A job with no `--host` is refused the s
 at all could take it. A waiting job that new settings (`argus reload`) or a host's memory rule out
 in the same way ends, with the reason in `argus recent` ("refused: ..."), and its `argus run` exits 2.
 
+A host's memory is judged by its last report, which the coordinator keeps in its store: after a
+restart, a host that has not reported again is still known by its size then, even if that was days
+ago ("it had 6 GB when it last reported, 50h12m ago"), until a fresh report replaces it. `argus
+status` and the page show that figure and its age for a host that is not reporting.
+
+### Usual times, from this host or another
+
+What a job usually takes (its time, memory, processors and quiet stretches) comes from its last good
+runs, kept for each host it ran on. On a host where it has run, its runs there count. Where it has
+not, its runs on other hosts do, as they are (Argus has no measure of how much faster one host is
+than another), and the estimate says so: `of ~0h12m (from laptop)` in `argus status`, "usually
+0h12m (from laptop)" on the page and at its `argus run`. A waiting job is estimated for the host
+it is pinned to, else over every host.
+
 `argus help` has the options. How jobs are placed, and why, is in [docs/plan.md](docs/plan.md).
 
 ## Settings

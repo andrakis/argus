@@ -116,6 +116,8 @@ function cmdText(j) {
 }
 
 let NOW = Date.now();
+// an estimate made from the job's runs on other hosts says so
+const fromText = j => (j.typicalFrom?.length ? ` (from ${j.typicalFrom.join(', ')})` : '');
 const elapsed = j => (NOW - (j.startedAt || j.grantedAt || NOW)) / 1000;
 // how a running job stands against its usual time, and against the 30-minute line
 function pace(j) {
@@ -127,7 +129,7 @@ const LEVEL_CLS = ['ok', 'wn', 'bad'], LEVEL_COL = ['var(--g0)', 'var(--warn)', 
 function paceCell(j, n) {
   const p = pace(j);
   const what = j.kind === 'hold' ? (j.expiresAt ? `until ${hm(j.expiresAt)}` : 'held')
-    : p.t ? (p.ratio > 1.2 ? `${p.ratio.toFixed(1)}× usual` : `of ~${age(p.t)}`) : 'no history';
+    : p.t ? (p.ratio > 1.2 ? `${p.ratio.toFixed(1)}× usual${fromText(j)}` : `of ~${age(p.t)}${fromText(j)}`) : 'no history';
   return [sp(['', 'wn', 'bad'][p.level], age(p.e).padStart(6)), ' ', meter(p.fill, n, LEVEL_COL[p.level]), ' ', sp('dim', what)];
 }
 function result(j) {
@@ -262,6 +264,9 @@ function hostBox(hst, i, s, run) {
     graph,
     h('div', { class: 'ln' }, sp('lbl', 'slots'), slotChips(hst, run)),
     h('div', { class: 'ln dim' }, 'no report lately: its agent or the machine is off'),
+    // its size, kept from its last report (across a restart of Argus too)
+    hst.memKnown ? h('div', { class: 'ln dim', title: 'kept from its last report, also across a restart of Argus: a job too big for it is refused' },
+      sp('lbl', 'mem'), `${gb(hst.memKnown.total)}G, as it reported ${age((NOW - hst.memKnown.at) / 1000)} ago`) : null,
     h('div', {}, ' '), h('div', {}, ' '), h('div', { class: 'procs' }, tops.map(() => h('div', {}, ' '))),
   ] : [
     h('div', { class: 'ln' }, sp('lbl', 'cpu'), sp('t', hst.busy.toFixed(1)), sp('dim', `/${hst.cpus}`), '  ', h('span', { class: 'dim', title: 'the processor' }, hst.cpuModel || '')),
@@ -374,7 +379,7 @@ function waitingTable(s, wait) {
         h('td', { title: `${fullCmd(j)}\n${j.reason || ''}` },
           j.waitWarn ? h('span', { class: 'tag quiet', title: 'a warning only: nothing is done to it' }, 'long wait') : null,
           j.waitWarn ? ' ' : null, cmdText(j),
-          h('div', { class: 'sub why' }, j.reason || '', j.typical ? ` · usually ${age(j.typical)}` : ''),
+          h('div', { class: 'sub why' }, j.reason || '', j.typical ? ` · usually ${age(j.typical)}${fromText(j)}` : ''),
           j.waitWarn ? h('div', { class: 'sub why wn' }, `long wait: ${j.waitWarn.text}`) : null),
         h('td', { class: 'acts' }, sel, ' ', h('button', { class: 'danger', title: 'cancel', onclick: () => act('POST', `/api/jobs/${j.id}/cancel`) }, '✕')));
     }));
@@ -465,7 +470,7 @@ function renderTimeline(s, run, wait) {
     for (const j of run) {
       if (j.host !== lane.host || j.slotIndex !== lane.k) continue;
       const st = j.startedAt || j.grantedAt, p = pace(j), due = j.typical ? st + j.typical * 1000 : null;
-      const tip = `${j.id} running ${age(p.e)}${j.typical ? `, usually ${age(j.typical)}` : ''}\n${fullCmd(j)}`;
+      const tip = `${j.id} running ${age(p.e)}${j.typical ? `, usually ${age(j.typical)}${fromText(j)}` : ''}\n${fullCmd(j)}`;
       if (due && due > NOW) out.push(bar('due', NOW, due, `usually ends about ${hm(due)}`));
       // the red tail starts where the job turns ◆: 30 minutes in, or at twice its usual time
       const twice = j.typical ? st + 2 * j.typical * 1000 : Infinity, cut = Math.min(twice, st + LONG * 1000);
