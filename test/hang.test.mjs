@@ -88,7 +88,7 @@ test('a job with nothing watched (no output file, no scope) is judged by overdue
 const MB = 1 << 20;
 
 test('I/O is progress: a guest writing its disk, though its log only repeats, is not suspect', () => {
-  // j11691: the same lines over and over for hours, busy, no new processes; its VM writes 5 MB a minute
+  // a long install: the same lines over and over for hours, busy, no new processes; its VM writes 5 MB a minute
   const busy = simulate({ until: 90 * MIN, step: t => ({ line: t <= MIN, bytes: true, cpu: t / 1000, disk: t / MIN * 5 * MB, out: t / 1000 * 100 }) });
   assert.ok(busy.seen.every(([, s]) => !s), 'never suspect');
   const a = activityOf(busy.j.watch, 90 * MIN);
