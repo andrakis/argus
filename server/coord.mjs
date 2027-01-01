@@ -6,7 +6,7 @@ import { expandHome, fillPattern, age, parseSize } from '../lib/util.mjs';
 import { fileLocks, lockHolders } from '../lib/procs.mjs';
 import { keyOf, keyFor } from './jobkey.mjs';
 import { median } from './stores/base.mjs';
-import { HANG_DEFAULTS, newWatch, noteOutput, noteProcs, noteCpu, suspectOf, longestQuiet } from './hang.mjs';
+import { HANG_DEFAULTS, newWatch, noteOutput, noteProcs, noteCpu, noteIo, activityOf, suspectOf, longestQuiet } from './hang.mjs';
 
 const LIVE = new Set(['waiting', 'granted', 'running']);
 const FRESH_MS = 20000;
@@ -111,7 +111,14 @@ function hangConfig(x = {}) {
     minQuiet: ms(x.minQuiet, HANG_DEFAULTS.minQuiet), maxQuiet: ms(x.maxQuiet, HANG_DEFAULTS.maxQuiet),
     noHistory: ms(x.noHistory, HANG_DEFAULTS.noHistory), pastDue: ms(x.pastDue, HANG_DEFAULTS.pastDue),
     longWait: ms(x.longWait, HANG_DEFAULTS.longWait),
+    ioMin: x.ioMin == null ? HANG_DEFAULTS.ioMin : typeof x.ioMin === 'number' ? x.ioMin : parseSizeBytes(x.ioMin),
+    ioSpan: ms(x.ioSpan, HANG_DEFAULTS.ioSpan),
   };
+}
+function parseSizeBytes(v) {
+  const m = /^(\d+(?:\.\d+)?)\s*([KMG]?)B?$/i.exec(String(v).trim());
+  if (!m) throw new Error(`hangs: not a size: ${v}`);
+  return Math.round(Number(m[1]) * { '': 1, K: 1024, M: 1 << 20, G: 1 << 30 }[m[2].toUpperCase()]);
 }
 function parseDurationMs(v) {
   const m = /^(\d+(?:\.\d+)?)\s*(ms|s|m|h)?$/.exec(String(v).trim());
@@ -301,6 +308,8 @@ export class Coordinator {
       cap: j.cap || null, swap: h ? h.swap : 0, used: j.state === 'running' ? j.used ?? null : null, peakMem: j.peakMem || null, oom: j.oom || null,
       cpuSec: j.cpuSec ?? null, usualMem: j.usualMem ?? null, usualCores: j.usualCores ?? null,
       suspect: this.suspectView(j), waitWarn: this.waitView(j), refused: j.refused || null,
+      // what it has been doing lately (hang.mjs activityOf), for heartbeats and `argus wait`
+      activity: j.state === 'running' && j.kind !== 'hold' ? activityOf(j.watch, this.now()) : null, now: this.now(),
       copy: h && h.copy && j.gitTop ? copyPaths(h, j) : null, mirror: mirrorOf(h, j), gitTop: j.gitTop || null,
       // (a slot lent by a job waiting on its own has no file in the list: the first one's name, .N)
       slotLock: h && j.slotIndex != null ? h.slotLocks[j.slotIndex] || (h.slotLocks.length ? `${h.slotLocks[0]}.${j.slotIndex}` : null) : null,
@@ -317,13 +326,15 @@ export class Coordinator {
     };
   }
 
-  // a long poll: resolves when the job changes past `version`, or after `ms`
-  wait(id, version, ms = 20000, signal = null) {
+  // a long poll: resolves when the job changes past `version`, or after `ms`. A
+  // watcher's (`argus wait`: watch) keeps no lease: only the job's own client does.
+  wait(id, version, ms = 20000, signal = null, { watch = false } = {}) {
     const j = this.get(id);
     if (!j) return Promise.resolve(null);
-    if (this.jobs.has(id)) { j.polls++; j.lastSeen = this.now(); }
+    const mine = !watch && this.jobs.has(id);
+    if (mine) { j.polls++; j.lastSeen = this.now(); }
     const done = () => {
-      if (this.jobs.has(id)) { j.polls = Math.max(0, j.polls - 1); j.lastSeen = this.now(); }
+      if (mine && this.jobs.has(id)) { j.polls = Math.max(0, j.polls - 1); j.lastSeen = this.now(); }
       return this.view(j);
     };
     if (j.version > version || !this.jobs.has(id)) return Promise.resolve(done());
@@ -359,7 +370,7 @@ export class Coordinator {
     const j = this.jobs.get(id);
     if (!j || j.state !== 'running') return;
     j.lastSeen = this.now();
-    noteOutput(this.watchOf(j), this.now(), { lineQuiet: Number(b.lineQuiet), bytesQuiet: Number(b.bytesQuiet), known: b.known !== false });
+    noteOutput(this.watchOf(j), this.now(), { lineQuiet: Number(b.lineQuiet), bytesQuiet: Number(b.bytesQuiet), outBytes: b.outBytes == null ? NaN : Number(b.outBytes), known: b.known !== false });
   }
 
   suspectView(j) {
@@ -625,6 +636,7 @@ export class Coordinator {
         const w = this.watchOf(j);
         noteCpu(w, this.now(), p.cpu, this.config.hangs.cpuIdle);
         noteProcs(w, this.now(), p.procs);
+        if (p.io) noteIo(w, this.now(), p.io, this.config.hangs);   // (older agents send none)
       }
       if (more && !this.jobs.has(id)) this.store.saveJob(j);
     }

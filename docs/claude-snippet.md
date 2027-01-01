@@ -20,6 +20,14 @@ Run them through Argus, which starts each when and where there is room, and shar
   project, no browser).
 - `--fit-make` lowers a make's `-jN` to the processors the job is given (it is pinned to them);
   a script can read `ARGUS_CORES`. A host whose load is well past its processors takes no new job.
+- A long job in the background: also run `argus wait` in the background, so you hear when the job
+  looks stuck or runs long, not only when it ends. Its warnings go to the job's log, which you
+  won't be reading:
+  `ARGUS_ID_FILE=/tmp/t.id argus run -- npm test > t.log 2>&1 < /dev/null` and, beside it,
+  `argus wait --id-file /tmp/t.id`. That prints one line and exits: 0 the job ended (with its
+  status), 3 it may be stuck, 4 it has run twice its usual time, 5 it waits long while a machine is
+  idle. On 3 or 4, look (`argus status`, the log's tail). A warning isn't a failure, and nothing is
+  stopped for it. Then `argus wait ID --new` to keep watching.
 - "STOPPED AT ITS MEMORY CAP" (status 137) is not a test failure: the job used more memory than it
   may. Look for what grew; if it really needs that much, `argus run --mem 3G -- ...`.
 - `argus status` shows every machine's load, what runs, what waits and why. Look at it before

@@ -224,7 +224,8 @@ export function makeServer({ coord, store, auth = new Auth(store), publicUrl = n
   route('GET', '/api/jobs/:id/wait', async (req, p, who, url, res) => {
     const ac = new AbortController();
     res.on('close', () => ac.abort());     // the client hung up (or the answer went)
-    const v = await coord.wait(p.id, Number(url.searchParams.get('v') || 0), Math.min(Number(url.searchParams.get('ms') || 20000), 30000), ac.signal);
+    const v = await coord.wait(p.id, Number(url.searchParams.get('v') || 0), Math.min(Number(url.searchParams.get('ms') || 20000), 30000), ac.signal,
+      { watch: url.searchParams.get('watch') === '1' });   // `argus wait`: keeps no lease
     if (!v) throw new HttpError(404, `no job ${p.id}`);
     return v;
   });

@@ -423,6 +423,76 @@ test('hang warning: a quiet job is said to be suspect on its client\'s stderr, n
   assert.ok(Number.isFinite(j.maxQuiet) && j.maxQuiet >= 3, `its longest quiet is kept with the run (${j.maxQuiet})`);
 });
 
+test('argus wait: a job run with ARGUS_ID_FILE is waited on; it wakes when the job turns suspect, and --new at its end', async () => {
+  const saved = coord.config.hangs;
+  coord.config.hangs = { ...saved, minQuiet: 1000, noHistory: 1500, maxQuiet: 5000, pastDue: 0 };
+  coord.config.hangWarnings = true;
+  const d = dir('t70');
+  const idFile = path.join(TMP, 't70.id'), log = path.join(TMP, 't70.log');
+  const fd = fs.openSync(log, 'w');
+  // the job prints whether it was given ARGUS_ID_FILE (it must not be: a job inside it would write there)
+  const c = spawn(process.execPath, [path.join(ROOT, 'lib', 'cli.mjs'), 'run', '--dir', d, '--', 'sh', '-c', 'echo "idfile=[$ARGUS_ID_FILE]"; sleep 5; exit 7'], {
+    env: { ...process.env, ARGUS_URL: url, ARGUS_TOKEN: TOKEN, ARGUS_CONFIG_DIR: TMP, ARGUS_PROGRESS_MS: '200', ARGUS_ID_FILE: idFile }, stdio: ['ignore', fd, fd] });
+  const exited = new Promise(r => c.on('exit', code => r(code)));
+  fs.closeSync(fd);
+  let j = null;
+  const agent = setInterval(() => coord.report('main', { cpus: 4, busy: 0, mountsOk: true, jobPeak: j ? { [j.id]: { mem: 1 << 20, cpu: 0.1, procs: 2, io: { disk: 0, net: 0 } } } : {} }), 200);
+  try {
+    const waiting = cli(['wait', '--id-file', idFile, '--timeout', '30s']);
+    j = await until(() => [...coord.jobs.values()].find(x => x.dir === d && x.state === 'running'), 15000, 'it runs');
+    assert.equal(fs.readFileSync(idFile, 'utf8').trim(), j.id, 'its id is in the file');
+    const stuck = await waiting;
+    assert.equal(stuck.code, 3, `suspect: ${stuck.out}${stuck.err}`);
+    assert.match(stuck.out, new RegExp(`^${j.id} may be stuck on main: quiet \\d+ s, no new processes, little I/O, little processor time\\n$`));
+    assert.equal(j.state, 'running', 'the job runs on: waiting on it is only watching');
+    // again with --new: the warning that stands is let be, and the end wakes it
+    const end = await cli(['wait', j.id, '--new', '--timeout', '30s']);
+    assert.equal(end.code, 0, end.out + end.err);
+    assert.match(end.out, new RegExp(`^${j.id} ended: done, status 7 after 0h00m on main\\n$`));
+    assert.equal(await exited, 7);
+  } finally {
+    clearInterval(agent);
+    coord.config.hangs = saved;
+    coord.config.hangWarnings = false;
+    c.kill();
+  }
+  assert.match(fs.readFileSync(log, 'utf8'), /^idfile=\[\]$/m, 'the job has no ARGUS_ID_FILE');
+  // an ended job is waited on at once; one never heard of is status 2; --timeout 124
+  assert.equal((await cli(['wait', j.id])).code, 0);
+  const none = await cli(['wait', 'j999999']);
+  assert.equal(none.code, 2);
+  assert.match(none.out, /j999999: no such job/);
+  const never = await cli(['wait', '--id-file', path.join(TMP, 'never.id')], { ARGUS_ID_WAIT_MS: '500' });
+  assert.equal(never.code, 2, 'no id file, after waiting for one (a minute, unless ARGUS_ID_WAIT_MS)');
+  assert.match(never.err, /no job id in .*never\.id/);
+}, { timeout: 120000 });
+
+test('argus wait keeps no lease: a job whose client has gone is let go though someone watches it', async () => {
+  const j = coord.createJob({ argv: ['true'], dir: dir('t71') }, 'test');
+  try {
+    const polls = j.polls, seen = j.lastSeen;
+    const w = coord.wait(j.id, j.version, 300, null, { watch: true });
+    assert.equal(j.polls, polls, 'a watcher\'s poll is not its client\'s');
+    await w;
+    assert.equal(j.lastSeen, seen);
+    const mine = coord.wait(j.id, j.version, 50);
+    assert.equal(j.polls, polls + 1, 'its client\'s is');
+    await mine;
+  } finally { coord.cancel(j.id, 'test'); }
+});
+
+test('argus run --heartbeat: a line on stderr now and then, saying how it is doing', async () => {
+  const d = dir('t72');
+  const r = await cli(['run', '--dir', d, '--heartbeat', '1', '--', 'sh', '-c', 'echo hello; sleep 3.5']);
+  assert.equal(r.code, 0, r.err);
+  const beats = r.err.split('\n').filter(l => /still running on main: /.test(l));
+  assert.ok(beats.length >= 2, r.err);
+  assert.match(beats[0], /^argus: j\d+ still running on main: 0h00m, last progress 0h00m ago/);
+  const w = await cli(['wait', '--dir', d]);
+  assert.equal(w.code, 2, 'nothing left running in that folder');
+  assert.match(w.err, /no job waiting or running in /);
+});
+
 test('hang warnings are off unless the settings turn them on; --no-hang-warn keeps a job out', async () => {
   const { normalizeConfig } = await import('../server/coord.mjs');
   assert.equal(normalizeConfig({ hosts: [] }).hangWarnings, false);

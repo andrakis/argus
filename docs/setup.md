@@ -97,7 +97,9 @@ not change what runs.
      `minQuiet` and `maxQuiet` (its quiet window, from its history, between these: `"5m"`, `"60m"`),
      `noHistory` (the window of a job with none, `"20m"`), `cpuIdle` (processors of time that still
      count as quiet, 0.05), `longWait` (how long a job waits for the same reason, with a host idle
-     that it could use, before it is warned of: `"30m"`). Durations as `"90s"`, `"5m"`, `"1h"`, or a
+     that it could use, before it is warned of: `"30m"`), `ioMin` and `ioSpan` (I/O of at least
+     `ioMin` within `ioSpan`, beyond the job's output files' growth, is progress: `"1M"`, `"60s"`;
+     `ioMin` as `"512K"`, `"1M"` or a number of bytes). Durations as `"90s"`, `"5m"`, `"1h"`, or a
      number of seconds.
    - Taking over from an older lock script: `slotLocks` on a host (lock files, one per slot, that
      the old script takes) and `folderLock` (its per-folder lock file, with `{md5_12}` for the

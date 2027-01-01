@@ -55,3 +55,39 @@ test('a long child and its own child ending together are not counted twice', { s
     assert.ok(cpu <= 0.75, `not credited with what was counted before the window (${cpu})`);
   } finally { sh.kill('SIGKILL'); }
 });
+
+test('a process\'s storage I/O: read_bytes and write_bytes, with its start time', async () => {
+  const { procIo, stat } = await import('../lib/procs.mjs');
+  const io = procIo(process.pid);
+  assert.ok(io, '/proc/self/io can be read');
+  assert.equal(io.start, stat(process.pid).start);
+  assert.ok(Number.isFinite(io.disk) && io.disk >= 0);
+  assert.equal(procIo(2 ** 22 + 7), null, 'no such process');
+});
+
+test('ss -tinpH: each connection\'s bytes and the processes that have it', async () => {
+  const { tcpConns, sampleNet } = await import('../lib/agent.mjs');
+  const text = [
+    'ESTAB 0 0 127.0.0.1:41000 127.0.0.1:8080 users:(("qemu-system-x86",pid=4242,fd=12))',
+    '\t cubic wscale:7,7 rto:204 bytes_sent:5000 bytes_acked:4000 bytes_received:250000 segs_out:10',
+    'ESTAB 0 0 10.0.0.2:22 10.0.0.9:51000',
+    '\t cubic bytes_acked:99 bytes_received:99',
+    'ESTAB 0 0 127.0.0.1:41002 127.0.0.1:9000 users:(("curl",pid=5151,fd=3),("sh",pid=5150,fd=3))',
+    '\t cubic bytes_sent:10 bytes_received:20',
+  ].join('\n');
+  assert.deepEqual(tcpConns(text), [
+    { local: '127.0.0.1:41000', peer: '127.0.0.1:8080', pids: [4242], bytes: 254000 },
+    { local: '127.0.0.1:41002', peer: '127.0.0.1:9000', pids: [5151, 5150], bytes: 30 },
+  ]);
+  // counted up across reports; a job's connections first seen in its first report are not news
+  const peaks = new Map([['j1', { seen: new Set([4242]), net: 0 }], ['j2', { seen: new Set([5150, 5151]), net: 0 }]]);
+  const seen = new Map();
+  await sampleNet(peaks, seen, async () => text);
+  assert.equal(peaks.get('j1').net, 0);
+  await sampleNet(peaks, seen, async () => text.replace('bytes_received:250000', 'bytes_received:1250000'));
+  assert.equal(peaks.get('j1').net, 1000000);
+  assert.equal(peaks.get('j2').net, 0);
+  // a new connection of a known job counts in full
+  await sampleNet(peaks, seen, async () => text + '\nESTAB 0 0 127.0.0.1:41003 1.2.3.4:443 users:(("curl",pid=5151,fd=4))\n\t bytes_acked:7 bytes_received:3000');
+  assert.equal(peaks.get('j2').net, 3007);
+});

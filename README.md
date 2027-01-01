@@ -152,13 +152,19 @@ warning only: nothing is stopped for it. It is off unless the coordinator's `con
 (and `argus reload` turns it on or off at once). A job is **suspect** when
 
 - it has run 3 times its usual time (and 5 minutes past it) with no progress, busy or not;
-- or its output, its processes and its processor time have all been quiet for its quiet window;
-- or its output only repeats lines it printed lately, with no new process, for that window.
+- or its output, its processes, its I/O and its processor time have all been quiet for its quiet
+  window;
+- or its output only repeats lines it printed lately, with no new process and no I/O, for that window.
 
-Progress is a new line of output or a new process in the job. Its `argus run` client reads the job's
-stdout and stderr when they are files; the agent on the job's host reads its processes and its
-processor time from the job's scope. Processor time never counts as progress on its own: an emulator
-stuck in a guest's loop is as busy as a working one. The quiet window comes from the job's history:
+Progress is a new line of output, a new process in the job, or I/O: at least 1 MB (`hangs.ioMin`)
+within a minute (`hangs.ioSpan`), read from and written to storage or sent and received over TCP,
+beyond what the job's own output files grew by. A virtual machine busy writing its disk is getting
+somewhere, even when nothing from inside it reaches the log. A job printing the same lines into its log
+isn't made busy by that log. Its `argus run` client reads the job's stdout and stderr when they are
+files. The agent on the job's host reads its processes, its processor time and its processes' storage
+I/O (`/proc/PID/io`) from the job's scope, and the bytes of their TCP connections from `ss`. A guest
+on a tap device has no connection of the job's, so only its disk counts. Processor time never counts
+as progress on its own: an emulator stuck in a guest's loop is as busy as a working one. The quiet window comes from the job's history:
 half again the longest stretch its last good runs went without progress (each run keeps its own), so
 a test that is quiet for a long time by design is let be; before that is known, its usual time; with
 no history, 20 minutes. The warning clears when progress comes again. A job that waits on jobs of its
@@ -166,7 +172,8 @@ own, such as a test suite, is not judged.
 
 A suspect job shows in `argus status` ("suspect: quiet 25 min, no new processes, little processor
 time, 59 min so far, usually done in 2 min"), in `argus status --json` (`suspect`), on the page, as an
-event, and on the stderr of its `argus run`, so the session that started it sees it there.
+event, and on the stderr of its `argus run`. A session waiting in the background for the job to
+end hears of it through `argus wait` (Waiting on a job, below).
 `argus run --no-hang-warn` keeps one job out of it. The thresholds are `hangs` in `config.json`
 ([docs/setup.md](docs/setup.md)).
 
@@ -178,6 +185,45 @@ warning names the idle hosts and, for a pinned job, how to let it go (`argus unp
 `argus move ID HOST --force`). It shows in `argus status` ("long wait: ..."), in `--json`
 (`waitWarn`), on the page, as a `longwait` event, and on the stderr of its `argus run`, again every
 10 minutes. Nothing is done to the job: it keeps waiting.
+
+## Waiting on a job
+
+A job's warnings reach its `argus run`'s stderr, which is the job's log. Whoever waits for that
+process to exit, such as an AI session running the job in the background, never sees them, because
+`argus run` can't exit early without ending the job. `argus wait` is a second process to wait on
+beside it. It prints one line and exits when there is something to look at:
+
+| status | when |
+|---|---|
+| 0 | the job ended (the line gives its own status: `j123 ended: done, status 2 after 0h14m on vm`) |
+| 3 | it looks stuck (the same text as `argus status`; needs `hangWarnings`) |
+| 4 | it has run `--over` times its usual time (default 2) |
+| 5 | a long wait with a host idle that it could use (needs `hangWarnings`) |
+| 124 | `--timeout D` passed |
+| 2 | no such job |
+
+```sh
+ARGUS_ID_FILE=/tmp/build.id argus run -- make test > build.log 2>&1 < /dev/null &   # the job
+argus wait --id-file /tmp/build.id                                                # wakes you
+```
+
+`argus run` writes its job id to `$ARGUS_ID_FILE` when that is set (and again if the job is queued
+anew), and keeps the variable out of the job's own environment, so an `argus run` inside the job
+doesn't overwrite it. `argus wait ID` takes an id, `--id-file F` waits up to a minute for the file,
+and `--dir D` takes the newest job waiting or running in folder D. After looking at a warning, run
+it again with `--new` to let what stands now be and wake on the next thing, or the end. A watcher's
+polls keep no lease, so a job whose `argus run` has gone is still let go.
+
+`argus run --heartbeat 30m` (or `ARGUS_HEARTBEAT=30m`) also writes a line to stderr every 30 minutes
+while the job runs:
+
+```
+argus: j123 still running on vm: 1h35m (usually 0h40m), last new line 0h03m ago, last progress 0h00m ago, cpu 1.8, disk 40 MB/min, net 2 KB/min
+```
+
+Progress is as in Hang detection. The processors figure is the average so far, and disk and network
+are the recent rates. These lines and the warnings are the client's own, so they never count as the
+job's output.
 
 ## Documents
 
